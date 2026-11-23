@@ -12,6 +12,7 @@ import {
   TextInput,
   View,
 } from "react-native";
+import LoadingSkeleton from "../../components/LoadingSkeleton";
 import { useRouter } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
 import { SafeAreaView } from "react-native-safe-area-context";
@@ -132,12 +133,7 @@ export default function LoanScreen() {
           </View>
 
           {isLoading ? (
-            <View style={styles.stateCard}>
-              <ActivityIndicator size="large" color={colors.primary} />
-              <Text style={styles.stateText}>
-                Loading your loan requests...
-              </Text>
-            </View>
+            <LoadingSkeleton label="Loading loan requests" variant="cards" />
           ) : isError ? (
             <View style={styles.stateCard}>
               <Ionicons

@@ -15,6 +15,7 @@ import {
   StyleSheet,
   View,
 } from "react-native";
+import LoadingSkeleton from "../components/LoadingSkeleton";
 import {
   AppText as Text,
   AppTextInput as TextInput,
@@ -299,10 +300,7 @@ export default function CreateTaskScreen() {
         </View>
 
         {isScopeLoading ? (
-          <View style={styles.stateContainer}>
-            <ActivityIndicator size="large" color={colors.primary} />
-            <Text style={styles.stateText}>Loading your team...</Text>
-          </View>
+          <LoadingSkeleton label="Loading the task form" variant="details" style={{ paddingHorizontal: 18 }} />
         ) : isScopeError ? (
           <View style={styles.stateContainer}>
             <Ionicons
@@ -802,7 +800,7 @@ export default function CreateTaskScreen() {
               >
                 {activeSelection === "customer" ? (
                   customerQuery.isLoading ? (
-                    <ActivityIndicator color={colors.primary} />
+                    <LoadingSkeleton label="Loading customers" count={2} />
                   ) : customerQuery.isError ? (
                     <Pressable
                       onPress={() => void customerQuery.refetch()}
@@ -848,7 +846,7 @@ export default function CreateTaskScreen() {
                     ))
                   )
                 ) : siteQuery.isLoading ? (
-                  <ActivityIndicator color={colors.primary} />
+                  <LoadingSkeleton label="Loading sites" count={2} />
                 ) : siteQuery.isError ? (
                   <Pressable
                     onPress={() => void siteQuery.refetch()}

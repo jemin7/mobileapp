@@ -2,6 +2,7 @@ import { apiRequest } from "./client";
 
 export type LoanAdvance = {
   id: number;
+  manageEmployeeID: number;
   advanceAmount: string | number;
   reason: string;
   status: string;
@@ -19,7 +20,7 @@ export async function getMyLoanAdvances(employeeId: number, token: string) {
     throw new Error("The server returned an invalid loan request list.");
   }
 
-  return requests;
+  return requests.filter((request) => request.manageEmployeeID === employeeId);
 }
 
 export function createMyLoanAdvance(

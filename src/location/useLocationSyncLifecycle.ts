@@ -2,6 +2,7 @@ import { useEffect } from "react";
 import * as Location from "expo-location";
 import { Platform } from "react-native";
 import NetInfo from "@react-native-community/netinfo";
+import { useQueryClient } from "@tanstack/react-query";
 
 import { LOCATION_TASK_NAME } from "./backgroundLocationTask";
 import { useAuth } from "../auth/AuthProvider";
@@ -10,6 +11,7 @@ import { syncServerTime } from "./serverTime";
 
 export function useLocationSyncLifecycle(): void {
   const { accessToken, user, isLoading } = useAuth();
+  const queryClient = useQueryClient();
   const employeeId = user?.employee?.id;
   const requiresPasswordChange = user?.mustChangePassword === true;
 
@@ -89,21 +91,28 @@ export function useLocationSyncLifecycle(): void {
       try {
         const network = await NetInfo.fetch();
 
-        if (!network.isConnected || network.isInternetReachable === false) {
+        if (!network.isConnected) {
           return;
         }
 
+        const controller = new AbortController();
+        const timeout = setTimeout(() => controller.abort(), 10000);
         try {
-          await syncServerTime(accessToken!);
+          await syncServerTime(accessToken!, controller.signal);
         } catch (error) {
           console.warn(
             "Could not refresh trusted server time:",
             error instanceof Error ? error.message : String(error),
           );
+        } finally {
+          clearTimeout(timeout);
         }
 
         if (!cancelled) {
-          await syncPendingAttendanceEvents(employeeId!, accessToken!);
+          const syncedCount = await syncPendingAttendanceEvents(employeeId!, accessToken!);
+          if (!cancelled && syncedCount > 0) {
+            void queryClient.invalidateQueries({ queryKey: ["attendance"] });
+          }
         }
       } catch (error) {
         console.warn(
@@ -118,7 +127,7 @@ export function useLocationSyncLifecycle(): void {
     void syncWhenPossible();
 
     const unsubscribeNetwork = NetInfo.addEventListener((state) => {
-      if (state.isConnected && state.isInternetReachable !== false) {
+      if (state.isConnected) {
         void syncWhenPossible();
       }
     });
@@ -132,5 +141,5 @@ export function useLocationSyncLifecycle(): void {
       unsubscribeNetwork();
       clearInterval(interval);
     };
-  }, [accessToken, employeeId, isLoading, requiresPasswordChange]);
+  }, [accessToken, employeeId, isLoading, queryClient, requiresPasswordChange]);
 }

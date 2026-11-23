@@ -4,7 +4,6 @@ import { Ionicons } from "@expo/vector-icons";
 import { useLocalSearchParams, useRouter } from "expo-router";
 import { useState } from "react";
 import {
-  ActivityIndicator,
   Pressable,
   RefreshControl,
   ScrollView,
@@ -12,6 +11,7 @@ import {
   StyleSheet,
   View,
 } from "react-native";
+import LoadingSkeleton from "../../components/LoadingSkeleton";
 import { SafeAreaView } from "react-native-safe-area-context";
 
 import { AppText as Text } from "../../components/InterTypography";
@@ -204,10 +204,7 @@ export default function ReporteeCategoryScreen() {
         ) : null}
 
         {query.isLoading ? (
-          <View style={styles.stateContainer}>
-            <ActivityIndicator size="large" color={colors.primary} />
-            <Text style={styles.stateMessage}>Loading reportees…</Text>
-          </View>
+          <LoadingSkeleton label="Loading reportees" />
         ) : query.isError ? (
           <View style={styles.stateContainer}>
             <Ionicons

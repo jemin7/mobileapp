@@ -1,6 +1,6 @@
 
 import { Ionicons } from "@expo/vector-icons";
-import { useMemo, useState } from "react";
+import { useState } from "react";
 import {
   ActivityIndicator,
   FlatList,
@@ -8,65 +8,38 @@ import {
   StyleSheet,
   View,
 } from "react-native";
+import LoadingSkeleton from "./LoadingSkeleton";
 import { useRouter } from "expo-router";
 
 import { AppText as Text } from "./InterTypography";
-import { useNotifications } from "../hooks/useNotifications";
+import { useNotificationTimeline, type NotificationTimelineItem } from "../hooks/useNotifications";
 import { useTheme } from "../theme/ThemeProvider";
-import type {
-  EmployeeNotification,
-  NotificationFeedScope,
-} from "../api/notifications";
+import type { EmployeeNotification } from "../api/notifications";
 
 export default function DashboardNotifications({
-  scope = "personal",
+  includeTeamNotifications = false,
 }: {
-  scope?: NotificationFeedScope;
+  includeTeamNotifications?: boolean;
 }) {
   const router = useRouter();
   const { colors } = useTheme();
   const styles = createStyles(colors);
 
   const [visibleCount, setVisibleCount] = useState(3);
-  const { data, isLoading, isError, refetch } = useNotifications(scope);
-
-  const latestNotifications = useMemo(() => {
-    const allNotifications = [...(data?.recent ?? []), ...(data?.older ?? [])];
-    const uniqueNotifications = new Map<string, EmployeeNotification>();
-
-    allNotifications.forEach((notification) => {
-      const key = JSON.stringify([
-        notification.kind,
-        notification.id,
-        notification.at,
-        notification.subjectEmployeeId ?? null,
-      ]);
-
-      if (!uniqueNotifications.has(key)) {
-        uniqueNotifications.set(key, notification);
-      }
-    });
-
-    return Array.from(uniqueNotifications.values()).sort(
-      (a, b) => new Date(b.at).getTime() - new Date(a.at).getTime(),
-    );
-  }, [data]);
-
+  const { notifications: latestNotifications, isLoading, isError, hasPartialError, refetch } =
+    useNotificationTimeline("personal", includeTeamNotifications);
   const visibleNotifications = latestNotifications.slice(0, visibleCount);
 
   const openNotifications = () => {
-    if (scope === "personal") {
+    if (includeTeamNotifications) {
+      router.push({ pathname: "/notifications", params: { scope: "all" } });
+    } else {
       router.push("/notifications");
-      return;
     }
-
-    router.push({
-      pathname: "/notifications",
-      params: { scope },
-    });
   };
 
-  const openNotification = (notification: EmployeeNotification) => {
+  const openNotification = (notification: NotificationTimelineItem) => {
+    const scope = notification.sourceScope;
     const href = notification.href?.trim();
     const messageId =
       typeof notification.id === "string"
@@ -168,12 +141,7 @@ export default function DashboardNotifications({
   };
   return (
     <View style={styles.container}>
-      <View
-        style={[
-          styles.heading,
-          scope === "personal" ? styles.personalHeading : styles.managerHeading,
-        ]}
-      >
+      <View style={styles.heading}>
         <View style={styles.headingCopy}>
           <Text style={styles.title}>Notifications</Text>
         </View>
@@ -190,11 +158,20 @@ export default function DashboardNotifications({
           <Ionicons name="arrow-forward" size={15} color={colors.primary} />
         </Pressable>
       </View>
+      {hasPartialError && (
+        <Pressable onPress={() => void refetch()} accessibilityRole="button">
+          <Text style={styles.stateText}>Some notifications couldn&apos;t load. Tap to retry.</Text>
+        </Pressable>
+      )}
       {isLoading ? (
-        <View style={styles.stateCard}>
-          <ActivityIndicator color={colors.primary} />
-          <Text style={styles.stateText}>Loading notifications...</Text>
-        </View>
+        !includeTeamNotifications ? (
+          <LoadingSkeleton label="Loading notifications" count={2} />
+        ) : (
+          <View style={styles.stateCard}>
+            <ActivityIndicator color={colors.primary} />
+            <Text style={styles.stateText}>Loading notifications...</Text>
+          </View>
+        )
       ) : isError ? (
         <View style={styles.stateCard}>
           <Ionicons
@@ -218,7 +195,7 @@ export default function DashboardNotifications({
         </View>
       ) : (
         <FlatList
-          style={[styles.panel, scope !== "personal" && styles.managerPanel]}
+          style={styles.panel}
           data={visibleNotifications}
           keyExtractor={(notification) =>
             JSON.stringify([
@@ -233,7 +210,7 @@ export default function DashboardNotifications({
           windowSize={3}
           onEndReached={() =>
             setVisibleCount((count) =>
-              Math.min(count + 3, latestNotifications.length),
+              count < latestNotifications.length ? count + 3 : count,
             )
           }
           onEndReachedThreshold={0.4}
@@ -528,6 +505,7 @@ function createStyles(colors: ReturnType<typeof useTheme>["colors"]) {
       flex: 1,
       minHeight: 0,
       marginTop: 5,
+      paddingHorizontal: 20,
     },
     notificationTopRow: {
       flexDirection: "row",
@@ -541,12 +519,6 @@ function createStyles(colors: ReturnType<typeof useTheme>["colors"]) {
       alignItems: "center",
       justifyContent: "space-between",
       marginBottom: 12,
-    },
-    personalHeading: {
-      marginHorizontal: -15,
-    },
-    managerHeading: {
-      marginHorizontal: 5,
     },
     headingCopy: {
       flex: 1,
@@ -577,15 +549,12 @@ function createStyles(colors: ReturnType<typeof useTheme>["colors"]) {
     panel: {
       flex: 1,
       minHeight: 0,
-      marginHorizontal: -15,
       backgroundColor: colors.surface,
       borderRadius: 17,
       borderWidth: 1,
       borderColor: colors.border,
       overflow: "hidden",
-    },
-    managerPanel: {
-      marginHorizontal: 5,
+       marginHorizontal: -15,
     },
     notificationRow: {
       minHeight: 70,

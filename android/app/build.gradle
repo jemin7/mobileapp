@@ -81,6 +81,19 @@ def enableMinifyInReleaseBuilds = (findProperty('android.enableMinifyInReleaseBu
  */
 def jscFlavor = 'io.github.react-native-community:jsc-android:2026004.+'
 
+def launcherIconRoot = layout.buildDirectory.dir('generated/launcher-icons')
+def launcherIconRes = launcherIconRoot.map { it.dir('android/app/src/main/res') }
+def launcherIconScript = rootProject.file('generate-launcher-icons.cjs')
+
+def generateLauncherIcons = tasks.register('generateLauncherIcons', Exec) {
+    inputs.file(launcherIconScript)
+    inputs.file(rootProject.file('../app.json'))
+    inputs.dir(rootProject.file('../assets/images'))
+    outputs.dir(launcherIconRes)
+
+    commandLine 'node', launcherIconScript.absolutePath, launcherIconRoot.get().asFile.absolutePath
+}
+
 android {
     ndkVersion rootProject.ext.ndkVersion
 
@@ -121,6 +134,10 @@ android {
             crunchPngs enablePngCrunchInRelease.toBoolean()
         }
     }
+    sourceSets {
+        debug.res.srcDir(launcherIconRes.get().asFile)
+        release.res.srcDir(launcherIconRes.get().asFile)
+    }
     packagingOptions {
         jniLibs {
             def enableLegacyPackaging = findProperty('expo.useLegacyPackaging') ?: 'false'
@@ -130,6 +147,10 @@ android {
     androidResources {
         ignoreAssetsPattern '!.svn:!.git:!.ds_store:!*.scc:!CVS:!thumbs.db:!picasa.ini:!*~'
     }
+}
+
+tasks.named('preBuild') {
+    dependsOn(generateLauncherIcons)
 }
 
 // Apply static values from `gradle.properties` to the `android.packagingOptions`

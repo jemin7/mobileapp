@@ -1,5 +1,6 @@
 import * as SecureStore from "expo-secure-store";
 import AsyncStorage from "@react-native-async-storage/async-storage";
+import NetInfo from "@react-native-community/netinfo";
 import {
   createContext,
   PropsWithChildren,
@@ -30,6 +31,7 @@ import { ApiError, configureMobileAuth } from "../api/client";
 const ACCESS_TOKEN_KEY = "hrms_access_token";
 const REFRESH_TOKEN_KEY = "hrms_refresh_token";
 const USER_KEY = "hrms_user";
+export const PENDING_MOBILE_POLICY_SESSION_KEY = "hrms_pending_mobile_policy_session";
 
 type AuthContextValue = {
   user: EmployeeUser | null;
@@ -82,6 +84,7 @@ export function AuthProvider({ children }: PropsWithChildren) {
           const rootKey = query.queryKey[0];
 
           return (
+            (rootKey === "attendance" && query.queryKey[1] === "today") ||
             rootKey === "holidays" ||
             rootKey === "employee-weekly-off" ||
             rootKey === "task-customers" ||
@@ -94,6 +97,7 @@ export function AuthProvider({ children }: PropsWithChildren) {
   }, [cacheNamespace, persister]);
 
   const accessTokenRef = useRef<string | null>(null);
+  const sessionGeneration = useRef(0);
   const temporaryPasswordRef = useRef<string | null>(null);
 
   function updateAccessToken(token: string | null) {
@@ -106,10 +110,12 @@ export function AuthProvider({ children }: PropsWithChildren) {
       SecureStore.deleteItemAsync(ACCESS_TOKEN_KEY),
       SecureStore.deleteItemAsync(REFRESH_TOKEN_KEY),
       SecureStore.deleteItemAsync(USER_KEY),
+      SecureStore.deleteItemAsync(PENDING_MOBILE_POLICY_SESSION_KEY),
     ]);
   }
 
   async function refreshStoredSession(): Promise<string> {
+    const generation = sessionGeneration.current;
     const storedRefreshToken =
       await SecureStore.getItemAsync(REFRESH_TOKEN_KEY);
 
@@ -117,16 +123,31 @@ export function AuthProvider({ children }: PropsWithChildren) {
       throw new ApiError(401, "No saved mobile session.");
     }
 
-    const response = await refreshMobileSession(storedRefreshToken);
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 12000);
 
-    await SecureStore.setItemAsync(REFRESH_TOKEN_KEY, response.refreshToken);
+    try {
+      const response = await refreshMobileSession(storedRefreshToken, controller.signal);
 
-    updateAccessToken(response.accessToken);
+      if (generation !== sessionGeneration.current) {
+        throw new Error("The mobile session changed during refresh.");
+      }
 
-    return response.accessToken;
+      await SecureStore.setItemAsync(REFRESH_TOKEN_KEY, response.refreshToken);
+
+      if (generation !== sessionGeneration.current) {
+        throw new Error("The mobile session changed during refresh.");
+      }
+
+      updateAccessToken(response.accessToken);
+      return response.accessToken;
+    } finally {
+      clearTimeout(timeout);
+    }
   }
 
   async function handleSessionExpired() {
+    sessionGeneration.current += 1;
     temporaryPasswordRef.current = null;
     const expiredNamespace = cacheNamespaceRef.current;
     cacheNamespaceRef.current = null;
@@ -146,9 +167,10 @@ export function AuthProvider({ children }: PropsWithChildren) {
 
   async function restoreSession() {
     try {
-      const [storedRefreshToken, storedUser] = await Promise.all([
+      const [storedRefreshToken, storedUser, pendingPolicy] = await Promise.all([
         SecureStore.getItemAsync(REFRESH_TOKEN_KEY),
         SecureStore.getItemAsync(USER_KEY),
+        SecureStore.getItemAsync(PENDING_MOBILE_POLICY_SESSION_KEY),
       ]);
 
       if (!storedRefreshToken || !storedUser) {
@@ -157,26 +179,15 @@ export function AuthProvider({ children }: PropsWithChildren) {
       }
 
       const restoredUser = JSON.parse(storedUser) as EmployeeUser;
-      if (restoredUser.mustChangePassword) {
-        await logoutApi(storedRefreshToken).catch(() => undefined);
+      if (restoredUser.mustChangePassword || pendingPolicy) {
         await clearStoredSession();
+        void logoutApi(storedRefreshToken).catch(() => undefined);
         return;
       }
 
       cacheNamespaceRef.current = getCacheNamespace(restoredUser);
       setUser(restoredUser);
 
-      try {
-        await refreshStoredSession();
-      } catch (error) {
-        if (error instanceof ApiError && error.status === 401) {
-          await handleSessionExpired();
-        } else {
-          updateAccessToken(null);
-          setUser(null);
-          console.warn("Could not restore mobile session:", error);
-        }
-      }
     } catch (error) {
       console.error("Failed to restore session:", error);
 
@@ -201,8 +212,57 @@ export function AuthProvider({ children }: PropsWithChildren) {
   useEffect(() => {
     void restoreSession();
   }, []);
+
+  useEffect(() => {
+    if (isLoading || !user || accessToken || user.mustChangePassword) return;
+
+    let cancelled = false;
+    let refreshing = false;
+    const generation = sessionGeneration.current;
+
+    const reconnect = async () => {
+      if (cancelled || refreshing || generation !== sessionGeneration.current) return;
+      refreshing = true;
+
+      try {
+        const network = await NetInfo.fetch();
+        if (
+          cancelled ||
+          generation !== sessionGeneration.current ||
+          !network.isConnected
+        ) {
+          return;
+        }
+
+        await refreshStoredSession();
+      } catch (error) {
+        if (!cancelled && generation === sessionGeneration.current &&
+            error instanceof ApiError && error.status === 401) {
+          await handleSessionExpired();
+        }
+      } finally {
+        refreshing = false;
+      }
+    };
+
+    const unsubscribe = NetInfo.addEventListener((network) => {
+      if (network.isConnected) {
+        void reconnect();
+      }
+    });
+    const timer = setInterval(() => void reconnect(), 15000);
+    void reconnect();
+
+    return () => {
+      cancelled = true;
+      unsubscribe();
+      clearInterval(timer);
+    };
+  }, [accessToken, isLoading, user]);
+
   async function signIn(username: string, password: string) {
     const response = await loginApi(username, password);
+    sessionGeneration.current += 1;
 
     // Clear the previous account's in-memory and persisted cache.
     const previousCacheNamespace = cacheNamespaceRef.current;
@@ -212,6 +272,10 @@ export function AuthProvider({ children }: PropsWithChildren) {
 
     if (previousCacheNamespace) {
       await clearPersistedQueryCache(previousCacheNamespace);
+    }
+
+    if (response.user.type.toLowerCase() === "employee") {
+      await SecureStore.setItemAsync(PENDING_MOBILE_POLICY_SESSION_KEY, "true");
     }
 
     await Promise.all([
@@ -237,11 +301,23 @@ export function AuthProvider({ children }: PropsWithChildren) {
       throw new Error("Sign in again with your temporary password.");
     }
 
+    const previousRefreshToken = await SecureStore.getItemAsync(REFRESH_TOKEN_KEY);
     await changeEmployeePassword(employeeId, oldPassword, newPassword, token);
-    await signOut();
+    temporaryPasswordRef.current = null;
+
+    try {
+      await signIn(user.username, newPassword);
+    } catch {
+      // The password was saved. Return to sign-in if a fresh session is unavailable.
+      await signOut();
+      return;
+    }
+
+    void logoutApi(previousRefreshToken).catch(() => undefined);
   }
 
   async function signOut() {
+    sessionGeneration.current += 1;
     temporaryPasswordRef.current = null;
     const employeeId = user?.employee?.id;
     const activeCacheNamespace = cacheNamespaceRef.current;
@@ -289,7 +365,7 @@ export function AuthProvider({ children }: PropsWithChildren) {
       user,
       accessToken,
       isLoading,
-      isAuthenticated: Boolean(accessToken && user),
+      isAuthenticated: Boolean(user),
       signIn,
       signOut,
       changeTemporaryPassword,
@@ -299,7 +375,7 @@ export function AuthProvider({ children }: PropsWithChildren) {
 
   return (
     <AuthContext.Provider value={value}>
-      {!isLoading && user && accessToken && persistOptions ? (
+      {!isLoading && user && persistOptions ? (
         <PersistQueryClientProvider
           client={queryClient}
           persistOptions={persistOptions}

@@ -63,7 +63,7 @@ export default function ChangeTemporaryPasswordScreen() {
           <View style={styles.form}>
             <Text style={styles.title}>Create a new password</Text>
             <Text style={styles.description}>
-              Replace your temporary password. You’ll sign in again after saving.
+              Replace your temporary password to continue. If prompted, sign in with your new password.
             </Text>
 
             <Text style={styles.label}>New password</Text>

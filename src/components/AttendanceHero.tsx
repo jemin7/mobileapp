@@ -1,6 +1,7 @@
 import { Ionicons } from "@expo/vector-icons";
 import * as Location from "expo-location";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { onlineManager } from "@tanstack/react-query";
 import { Alert, AppState, Pressable, StyleSheet, View } from "react-native";
 import { AppText as Text } from "./InterTypography";
 
@@ -9,6 +10,7 @@ import {
   getTrustedClockSnapshot,
 } from "../location/serverTime";
 import {
+  getAttendanceEventByClientEventId,
   getLatestAttendanceEvent,
   getLatestCheckInEventForDate,
   getOpenPunchInEvent,
@@ -30,7 +32,7 @@ export default function AttendanceHero() {
   const { user, accessToken } = useAuth();
   const { colors } = useTheme();
   const {
-    data: attendance,
+    data: serverAttendance,
     isLoading,
     isError,
     error,
@@ -39,12 +41,18 @@ export default function AttendanceHero() {
   } = useAttendanceToday();
   const punchMutation = usePunchAttendance();
   const [isGettingLocation, setIsGettingLocation] = useState(false);
+  const punchInProgress = useRef(false);
+  const [localAttendanceLoaded, setLocalAttendanceLoaded] = useState(false);
+  const [openLocalCheckInId, setOpenLocalCheckInId] = useState<string | null>(null);
   const [latestLocalEvent, setLatestLocalEvent] =
     useState<AttendanceQueueEvent | null>(null);
   const [localCheckInEvent, setLocalCheckInEvent] =
     useState<AttendanceQueueEvent | null>(null);
 
   const [trustedTodayKey, setTrustedTodayKey] = useState<string | null>(null);
+  const attendance = !trustedTodayKey || serverAttendance?.date === trustedTodayKey
+    ? serverAttendance
+    : undefined;
 
   useEffect(() => {
     const employeeId = user?.employee?.id;
@@ -59,21 +67,29 @@ export default function AttendanceHero() {
     }
 
     const validEmployeeId: number = employeeId;
+    let refreshInProgress = false;
 
     let cancelled = false;
 
     async function refreshLocalEvent() {
+      if (refreshInProgress || punchInProgress.current) return;
+      refreshInProgress = true;
       try {
-        const event = await getLatestAttendanceEvent(validEmployeeId);
+        const [event, openCheckInId] = await Promise.all([
+          getLatestAttendanceEvent(validEmployeeId),
+          getOpenPunchInEvent(validEmployeeId),
+        ]);
 
-        if (!cancelled) {
+        if (!cancelled && !punchInProgress.current) {
           setLatestLocalEvent(event);
+          setOpenLocalCheckInId(openCheckInId);
+          setLocalAttendanceLoaded(true);
         }
       } catch (loadError: unknown) {
-        console.warn(
-          "[HRMS_ATTENDANCE] Could not refresh local attendance state:",
-          loadError,
-        );
+        console.warn("[HRMS_ATTENDANCE] Could not read local attendance:", loadError);
+        if (!cancelled) setLocalAttendanceLoaded(true);
+      } finally {
+        refreshInProgress = false;
       }
     }
 
@@ -188,13 +204,15 @@ export default function AttendanceHero() {
   const hasAcceptedLocalEventForToday =
     hasLocalEventForToday && !rejectedLocalEventForToday;
 
-  const isCheckedIn = hasAcceptedLocalEventForToday
-    ? true
-    : (attendance?.isCheckedIn ?? false);
+  const hasOpenLocalCheckIn = Boolean(
+    openLocalCheckInId &&
+    (hasAcceptedLocalEventForToday || latestLocalEvent?.status !== "SYNCED" || !attendance || attendance.isCheckedIn),
+  );
 
-  const isCheckedOut = hasAcceptedLocalEventForToday
+  const isCheckedIn = hasOpenLocalCheckIn || hasAcceptedLocalEventForToday || Boolean(attendance?.isCheckedIn);
+  const isCheckedOut = !hasOpenLocalCheckIn && (hasAcceptedLocalEventForToday
     ? latestLocalEvent?.checkType === "CHECK_OUT"
-    : (attendance?.isCheckedOut ?? false);
+    : Boolean(attendance?.isCheckedOut));
 
   const checkInTime = formatAttendanceTime(
     (localCheckInEvent?.permanentFailure !== 1
@@ -251,11 +269,11 @@ export default function AttendanceHero() {
     ? latestLocalEvent?.checkType === "CHECK_OUT"
       ? "CHECK-OUT REJECTED"
       : "CHECK-IN REJECTED"
-    : hasAcceptedLocalEventForToday
+    : hasAcceptedLocalEventForToday || hasOpenLocalCheckIn
       ? isCheckedOut
         ? "CHECKED OUT"
         : "CHECKED IN"
-      : isError
+      : isError && !attendance
         ? "ATTENDANCE UNAVAILABLE"
         : isLoading
           ? "LOADING ATTENDANCE"
@@ -265,258 +283,107 @@ export default function AttendanceHero() {
               ? "CHECKED IN"
               : "NOT MARKED";
 
+  const isLoadingPunchState =
+    !localAttendanceLoaded ||
+    (isLoading && !attendance && !hasAcceptedLocalEventForToday && !hasOpenLocalCheckIn);
   const buttonLabel = punchMutation.isPending
     ? "PROCESSING..."
     : isGettingLocation
       ? "SAVING..."
-      : isLoading && !attendance && !hasAcceptedLocalEventForToday
+      : isLoadingPunchState
         ? "LOADING..."
         : isCheckedIn && !isCheckedOut
           ? "CHECK OUT"
           : "CHECK IN";
 
   async function handleAttendancePress() {
-    if (
-      (isLoading && !attendance && !hasAcceptedLocalEventForToday) ||
-      punchMutation.isPending ||
-      isGettingLocation
-    ) {
+    if (isLoadingPunchState || punchMutation.isPending || punchInProgress.current) {
+      return;
+    }
+
+    const employeeId = user?.employee?.id;
+    if (!employeeId || !Number.isSafeInteger(employeeId) || employeeId <= 0) {
+      Alert.alert("Attendance", "Employee information is unavailable. Please sign in again.");
       return;
     }
 
     const checkType = isCheckedIn && !isCheckedOut ? "CHECK_OUT" : "CHECK_IN";
-
-    const employeeId = user?.employee?.id;
-
-    if (
-      typeof employeeId !== "number" ||
-      !Number.isSafeInteger(employeeId) ||
-      employeeId <= 0
-    ) {
-      Alert.alert(
-        "Attendance",
-        "Employee information is unavailable. Please sign in again.",
-      );
-      return;
-    }
-
+    punchInProgress.current = true;
     setIsGettingLocation(true);
 
-    let localPunchSaved = false;
-
     try {
-      const coordinates = await getCurrentCoordinates();
+      const referenceEventId = checkType === "CHECK_OUT"
+        ? await getOpenPunchInEvent(employeeId)
+        : null;
 
-      // Legacy server check-in: it has no local event ID to reference.
-      // Preserve online checkout for this case only.
-      if (checkType === "CHECK_OUT") {
-        const referenceEventId = await getOpenPunchInEvent(employeeId);
-
-        if (!referenceEventId) {
-          const latestQueuedEvent = await getLatestAttendanceEvent(employeeId);
-
-          if (
-            latestQueuedEvent?.checkType === "CHECK_OUT" &&
-            latestQueuedEvent.status !== "SYNCED" &&
-            latestQueuedEvent.permanentFailure !== 1
-          ) {
-            setLatestLocalEvent(latestQueuedEvent);
-
-            throw new Error(
-              "Your previous checkout is still waiting for backend confirmation. Please let it sync before submitting another checkout.",
-            );
-          }
-
-          const network = await NetInfo.fetch();
-
-          if (!attendance?.isCheckedIn || attendance.isCheckedOut) {
-            throw new Error(
-              "A matching local check-in was not found. Refresh attendance while connected before checking out.",
-            );
-          }
-
-          if (!network.isConnected || network.isInternetReachable === false) {
-            throw new Error(
-              "This check-in does not have a local offline reference. Reconnect to the internet to check out this existing session.",
-            );
-          }
-
-          await punchMutation.mutateAsync({
-            checkType,
-            latitude: coordinates.latitude,
-            longitude: coordinates.longitude,
-            accuracy: coordinates.accuracy,
-            address: coordinates.address,
-          });
-
-          try {
-            await refetch();
-          } catch (refreshError) {
-            console.warn(
-              "[HRMS_ATTENDANCE] Could not refresh legacy checkout:",
-              refreshError,
-            );
-          }
-
-          return;
+      if (checkType === "CHECK_OUT" && !referenceEventId) {
+        // Check-ins from older versions or other clients may only exist on the server.
+        const network = await NetInfo.fetch();
+        if (!accessToken || !network.isConnected) {
+          throw new Error("Reconnect to check out of this server-only check-in.");
+        }
+        if (!attendance?.isCheckedIn || attendance.isCheckedOut) {
+          throw new Error("A matching check-in was not found. Refresh attendance and try again.");
         }
 
-        // Save checkout locally before contacting the server.
-        const trustedTime = await getTrustedPunchTime();
-        await saveAttendanceEvent({
-          employeeId,
-          checkType: "CHECK_OUT",
-          referenceEventId,
-          latitude: coordinates.latitude,
-          longitude: coordinates.longitude,
-          accuracy: coordinates.accuracy,
-          address: coordinates.address,
-          punchTime: trustedTime.punchTime,
-          timeProof: trustedTime.timeProof,
-          monotonicTime: trustedTime.monotonicTime,
-        });
-
-        localPunchSaved = true;
-
-        try {
-          setLatestLocalEvent(await getLatestAttendanceEvent(employeeId));
-        } catch (refreshError) {
-          console.warn(
-            "[HRMS_ATTENDANCE] Could not refresh local checkout state:",
-            refreshError,
-          );
-        }
-
-        if (accessToken) {
-          try {
-            await syncPendingAttendanceEvents(employeeId, accessToken);
-          } catch (syncError) {
-            console.warn(
-              "[HRMS_ATTENDANCE] Checkout remains queued:",
-              syncError,
-            );
-          }
-        }
-
-        let latestEvent: AttendanceQueueEvent | null = null;
-
-        try {
-          latestEvent = await getLatestAttendanceEvent(employeeId);
-          setLatestLocalEvent(latestEvent);
-        } catch (refreshError) {
-          console.warn(
-            "[HRMS_ATTENDANCE] Could not refresh checkout sync status:",
-            refreshError,
-          );
-        }
-
-        try {
-          await refetch();
-        } catch (refreshError) {
-          console.warn(
-            "[HRMS_ATTENDANCE] Could not refresh server attendance:",
-            refreshError,
-          );
-        }
-
-        if (latestEvent?.permanentFailure === 1) {
-          Alert.alert(
-            "Checkout rejected",
-            latestEvent.lastError ??
-              "The server rejected this checkout. Review the attendance error before trying again.",
-          );
-        } else if (latestEvent?.status !== "SYNCED") {
-          Alert.alert(
-            "Checkout saved locally",
-            "Your checkout is saved on this device and will sync when a connection is available.",
-          );
-        }
-
+        const coordinates = await getCurrentCoordinates();
+        await punchMutation.mutateAsync({ checkType, ...coordinates });
         return;
       }
 
-      // Save check-in locally first. The backend will record the
-      // original punch time when the queued event eventually syncs.
-      const trustedTime = await getTrustedPunchTime();
+      const coordinates = await getCurrentCoordinates();
+      const trustedTime = await getTrustedPunchTime(employeeId);
+      if (referenceEventId) {
+        const checkIn = await getAttendanceEventByClientEventId(employeeId, referenceEventId);
+        if (!checkIn || trustedTime.punchTime <= checkIn.punchTime) {
+          throw new Error("Checkout must be after the saved check-in time. Please try again.");
+        }
+      }
 
-      await saveAttendanceEvent({
+      const saved = await saveAttendanceEvent({
         employeeId,
-        checkType: "CHECK_IN",
-        latitude: coordinates.latitude,
-        longitude: coordinates.longitude,
-        accuracy: coordinates.accuracy,
-        address: coordinates.address,
+        checkType,
+        referenceEventId,
+        ...coordinates,
         punchTime: trustedTime.punchTime,
         timeProof: trustedTime.timeProof,
         monotonicTime: trustedTime.monotonicTime,
       });
 
-      localPunchSaved = true;
-
+      // The local queue controls the button immediately, even when network refresh is paused.
+      setOpenLocalCheckInId(checkType === "CHECK_IN" ? saved.clientEventId : null);
+      setTrustedTodayKey(trustedTime.punchTime.slice(0, 10));
       try {
         setLatestLocalEvent(await getLatestAttendanceEvent(employeeId));
-      } catch (refreshError) {
-        console.warn(
-          "[HRMS_ATTENDANCE] Could not refresh local check-in state:",
-          refreshError,
-        );
+      } catch {
+        // The save already succeeded. The next local refresh can load the saved row.
       }
 
-      if (accessToken) {
-        try {
-          await syncPendingAttendanceEvents(employeeId, accessToken);
-        } catch (syncError) {
-          console.warn("[HRMS_ATTENDANCE] Check-in remains queued:", syncError);
-        }
-      }
-
-      let latestEvent: AttendanceQueueEvent | null = null;
-
-      try {
-        latestEvent = await getLatestAttendanceEvent(employeeId);
-        setLatestLocalEvent(latestEvent);
-      } catch (refreshError) {
-        console.warn(
-          "[HRMS_ATTENDANCE] Could not refresh check-in sync status:",
-          refreshError,
-        );
-      }
-
-      try {
-        await refetch();
-      } catch (refreshError) {
-        console.warn(
-          "[HRMS_ATTENDANCE] Could not refresh server attendance:",
-          refreshError,
-        );
-      }
-
-      if (latestEvent?.permanentFailure === 1) {
-        Alert.alert(
-          "Check-in rejected",
-          latestEvent.lastError ??
-            "The server rejected this check-in. Review the attendance error before trying again.",
-        );
+      if (accessToken && onlineManager.isOnline()) {
+        void syncPendingAttendanceEvents(employeeId, accessToken)
+          .then(async () => {
+            const latest = await getLatestAttendanceEvent(employeeId);
+            setLatestLocalEvent((current) =>
+              current?.clientEventId === saved.clientEventId ? latest : current,
+            );
+            void refetch();
+          })
+          .catch((syncError) => {
+            console.warn("[HRMS_ATTENDANCE] Punch remains queued:", syncError);
+          });
       } else {
-        const syncMessage =
-          latestEvent?.status === "SYNCED"
-            ? "Your check-in synced successfully."
-            : "Your check-in is saved on this device and will sync when a connection is available.";
-        if (latestEvent?.status !== "SYNCED") {
-          Alert.alert("Check-in saved locally", syncMessage);
-        }
+        Alert.alert(
+          checkType === "CHECK_IN" ? "Check-in saved locally" : "Checkout saved locally",
+          "Your punch is saved on this device and will sync when a connection is available.",
+        );
       }
     } catch (error) {
-      const message =
-        error instanceof Error ? error.message : "Unable to update attendance.";
-
       Alert.alert(
-        localPunchSaved ? "Attendance saved locally" : "Attendance",
-        localPunchSaved
-          ? `Your punch is saved on this device. Some follow-up steps could not finish. It will sync when a connection is available.\n\n${message}`
-          : message,
+        "Attendance",
+        error instanceof Error ? error.message : "Unable to update attendance.",
       );
     } finally {
+      punchInProgress.current = false;
       setIsGettingLocation(false);
     }
   }
@@ -534,10 +401,7 @@ export default function AttendanceHero() {
       ? error.message
       : "We couldn't load today's attendance. Please try again.";
 
-  const buttonDisabled =
-    (isLoading && !attendance && !hasAcceptedLocalEventForToday) ||
-    punchMutation.isPending ||
-    isGettingLocation;
+  const buttonDisabled = isLoadingPunchState || punchMutation.isPending || isGettingLocation;
 
   return (
     <View style={styles.card}>
@@ -572,7 +436,7 @@ export default function AttendanceHero() {
         </View>
       )}
 
-      {isError && (
+      {isError && !hasAcceptedLocalEventForToday && !hasOpenLocalCheckIn && (
         <View style={styles.errorPanel}>
           <Ionicons
             name="cloud-offline-outline"
@@ -642,14 +506,14 @@ export default function AttendanceHero() {
           <View style={styles.metric}>
             <Text style={styles.metricLabel}>IN</Text>
             <Text style={styles.metricValue}>
-              {isLoading || isError ? "—" : checkInTime}
+              {checkInTime}
             </Text>
           </View>
           <View style={styles.divider} />
           <View style={styles.metric}>
             <Text style={styles.metricLabel}>OUT</Text>
             <Text style={styles.metricValue}>
-              {isLoading || isError ? "—" : checkOutTime}
+              {checkOutTime}
             </Text>
           </View>
         </View>
@@ -724,10 +588,15 @@ async function getCurrentCoordinates(): Promise<{
   let address: string | undefined;
 
   try {
-    const placemarks = await Location.reverseGeocodeAsync({
-      latitude: position.coords.latitude,
-      longitude: position.coords.longitude,
-    });
+    const placemarks = onlineManager.isOnline()
+      ? await Promise.race([
+          Location.reverseGeocodeAsync({
+            latitude: position.coords.latitude,
+            longitude: position.coords.longitude,
+          }),
+          new Promise<[]>(resolve => setTimeout(() => resolve([]), 2000)),
+        ])
+      : [];
 
     const place = placemarks[0];
 

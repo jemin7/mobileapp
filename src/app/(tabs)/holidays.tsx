@@ -3,13 +3,13 @@ import { Ionicons } from "@expo/vector-icons";
 
 import { useMemo } from "react";
 import {
-  ActivityIndicator,
   Pressable,
   RefreshControl,
   ScrollView,
   StyleSheet,
   View,
 } from "react-native";
+import LoadingSkeleton from "../../components/LoadingSkeleton";
 
 import { AppText as Text } from "../../components/InterTypography";
 import { SafeAreaView } from "react-native-safe-area-context";
@@ -114,10 +114,7 @@ export default function HolidaysScreen() {
         </View>
 
         {isLoading ? (
-          <View style={styles.statusState}>
-            <ActivityIndicator size="large" color={colors.primary} />
-            <Text style={styles.stateMessage}>Loading holidays…</Text>
-          </View>
+          <LoadingSkeleton label="Loading holidays" />
         ) : isError ? (
           <View style={styles.statusState}>
             <View style={styles.stateIcon}>

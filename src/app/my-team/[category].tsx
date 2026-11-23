@@ -3,7 +3,6 @@ import { Ionicons } from "@expo/vector-icons";
 import { useLocalSearchParams, useRouter } from "expo-router";
 import { useMemo, useState } from "react";
 import {
-  ActivityIndicator,
   FlatList,
   Image,
   TextInput,
@@ -12,6 +11,7 @@ import {
   StyleSheet,
   View,
 } from "react-native";
+import LoadingSkeleton from "../../components/LoadingSkeleton";
 import { SafeAreaView } from "react-native-safe-area-context";
 
 import { AppText as Text } from "../../components/InterTypography";
@@ -206,10 +206,7 @@ export default function TeamCategoryScreen() {
       <SafeAreaView style={styles.container} edges={["top", "left", "right"]}>
         {listHeader}
 
-        <View style={styles.stateContainer}>
-          <ActivityIndicator size="large" color={colors.primary} />
-          <Text style={styles.stateMessage}>Loading employees…</Text>
-        </View>
+        <LoadingSkeleton label="Loading employees" count={4} style={{ paddingHorizontal: 18 }} />
       </SafeAreaView>
     );
   }

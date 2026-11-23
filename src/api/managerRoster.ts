@@ -76,6 +76,19 @@ export type ManagerRosterAssignmentPayload = {
   leaveType?: ManagerRosterLeaveType;
 };
 
+export async function getEmployeeRosterDays(employeeId: number, token: string | null) {
+  const days = await apiRequest<ManagerRosterDay[]>(
+    `/roster-days/by-employee/${employeeId}`,
+    { method: "GET", token },
+  );
+
+  if (!Array.isArray(days)) {
+    throw new Error("The server returned an invalid roster.");
+  }
+
+  return days;
+}
+
 export async function getManagerRoster(
   fromDate: string,
   toDate: string,

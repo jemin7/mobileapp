@@ -9,6 +9,7 @@ import {
   StyleSheet,
   View,
 } from "react-native";
+import LoadingSkeleton from "../../components/LoadingSkeleton";
 
 import { AppText as Text } from "../../components/InterTypography";
 import { SafeAreaView } from "react-native-safe-area-context";
@@ -144,13 +145,7 @@ export default function ReimbursementScreen() {
           </View>
 
           {isLoading ? (
-            <StateCard
-              icon="hourglass-outline"
-              title="Loading reimbursements"
-              message="Your expense claims will appear here."
-              loading
-              colors={colors}
-            />
+            <LoadingSkeleton label="Loading reimbursements" variant="cards" />
           ) : isError ? (
             <StateCard
               icon="cloud-offline-outline"

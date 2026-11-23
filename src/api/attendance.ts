@@ -450,6 +450,7 @@ export type QueuedAttendancePunchRequest = {
 export async function syncQueuedAttendancePunch(
   data: QueuedAttendancePunchRequest,
   token: string,
+  signal?: AbortSignal,
 ): Promise<AttendancePunch> {
   if (!token.trim()) {
     throw new Error("Authentication is required to sync attendance.");
@@ -477,6 +478,7 @@ export async function syncQueuedAttendancePunch(
       method: "POST",
       body: JSON.stringify(data),
       token,
+      signal,
     },
   );
 

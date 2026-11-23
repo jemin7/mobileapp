@@ -17,6 +17,7 @@ import {
   StyleSheet,
   View,
 } from "react-native";
+import LoadingSkeleton from "../components/LoadingSkeleton";
 
 import { AppText as Text, AppTextInput as TextInput } from "../components/InterTypography";
 import { SafeAreaView } from "react-native-safe-area-context";
@@ -354,9 +355,7 @@ export default function EditReimbursementScreen() {
   if (isLoading) {
     return (
       <View style={styles.center}>
-        <ActivityIndicator size="large" color={colors.primary} />
-
-        <Text style={styles.loadingText}>Loading reimbursement...</Text>
+        <LoadingSkeleton label="Loading reimbursement" variant="details" style={{ paddingHorizontal: 16 }} />
         <Pressable
           style={[styles.secondaryButton, { marginTop: 16 }]}
           onPress={handleBack}

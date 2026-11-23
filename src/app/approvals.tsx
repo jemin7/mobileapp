@@ -15,6 +15,7 @@ import {
   Platform,
   TextInput,
 } from "react-native";
+import LoadingSkeleton from "../components/LoadingSkeleton";
 import { SafeAreaView } from "react-native-safe-area-context";
 
 import { AppText as Text } from "../components/InterTypography";
@@ -163,12 +164,7 @@ export default function ApprovalsScreen() {
               setActingAdvanceId(id);
 
               try {
-                await decideTeamAdvance(
-                  data.employeeId,
-                  id,
-                  status,
-                  accessToken,
-                );
+                await decideTeamAdvance(id, status, accessToken);
 
                 await refetch();
 
@@ -743,10 +739,7 @@ export default function ApprovalsScreen() {
       )}
 
       {isLoading ? (
-        <View style={styles.stateContainer}>
-          <ActivityIndicator size="large" color={colors.primary} />
-          <Text style={styles.stateMessage}>Loading approvals...</Text>
-        </View>
+        <LoadingSkeleton label="Loading approvals" variant="cards" count={3} style={styles.listContent} />
       ) : isError ? (
         <View style={styles.stateContainer}>
           <Ionicons

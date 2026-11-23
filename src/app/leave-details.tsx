@@ -1,6 +1,7 @@
 import React from "react";
 
-import { ActivityIndicator, Alert, Pressable, ScrollView, StyleSheet, View } from "react-native";
+import { Alert, Pressable, ScrollView, StyleSheet, View } from "react-native";
+import LoadingSkeleton from "../components/LoadingSkeleton";
 
 import { AppText as Text } from "../components/InterTypography";
 import { SafeAreaView } from "react-native-safe-area-context";
@@ -193,9 +194,7 @@ export default function LeaveDetailsScreen() {
   if (isLoading) {
     return (
       <SafeAreaView style={styles.center} edges={["top", "left", "right"]}>
-        <ActivityIndicator size="large" color={colors.primary} />
-
-        <Text style={styles.loadingText}>Loading leave request...</Text>
+        <LoadingSkeleton label="Loading leave request" variant="details" style={{ paddingHorizontal: 16 }} />
         <Pressable
           style={[styles.secondaryButton, { marginTop: 16 }]}
           onPress={handleBack}

@@ -9,7 +9,7 @@ export type Holiday = {
   isUpcoming: boolean;
 };
 
-const HOLIDAYS_REQUEST_TIMEOUT_MS = 7000;
+const HOLIDAYS_REQUEST_TIMEOUT_MS = 20000;
 
 export async function getHolidays(token: string | null): Promise<Holiday[]> {
   if (!token) {

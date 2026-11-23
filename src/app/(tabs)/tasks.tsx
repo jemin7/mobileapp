@@ -9,6 +9,7 @@ import {
   StyleSheet,
   View,
 } from "react-native";
+import LoadingSkeleton from "../../components/LoadingSkeleton";
 
 import {
   AppText as Text,
@@ -264,13 +265,7 @@ export default function TasksScreen() {
           </View>
 
           {isLoading ? (
-            <View style={styles.stateCard}>
-              <ActivityIndicator size="large" color={colors.primary} />
-              <Text style={styles.stateTitle}>Loading your tasks</Text>
-              <Text style={styles.stateMessage}>
-                Getting your latest assignments…
-              </Text>
-            </View>
+            <LoadingSkeleton label="Loading tasks" variant="cards" />
           ) : isError ? (
             <View style={styles.stateCard}>
               <View style={styles.stateIconContainer}>

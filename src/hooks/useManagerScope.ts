@@ -3,7 +3,7 @@ import { useQuery } from "@tanstack/react-query";
 import { getManagerScope } from "../api/team";
 import { useAuth } from "../auth/AuthProvider";
 
-export function useManagerScope() {
+export function useManagerScope(enabled = true) {
   const { user, accessToken } = useAuth();
 
   const employeeId = user?.employee?.id ?? user?.id ?? null;
@@ -19,7 +19,7 @@ export function useManagerScope() {
       return getManagerScope(accessToken);
     },
 
-    enabled: Boolean(employeeId && accessToken),
+    enabled: Boolean(enabled && employeeId && accessToken),
 
     staleTime: 30 * 1000,
 

@@ -10,7 +10,6 @@ import {
 
 import { AppText as Text } from "./InterTypography";
 
-import DashboardNotifications from "./DashboardNotifications";
 import { useManagerTeamMembers } from "../hooks/useManagerTeamMembers";
 
 import { TEAM_OPTIONS, type TeamOption } from "../teamOptions";
@@ -238,7 +237,6 @@ export default function MyTeamSection({
           </>
         )}
       </View>
-      <DashboardNotifications scope="team" />
     </View>
   );
 }
@@ -246,7 +244,6 @@ export default function MyTeamSection({
 function createStyles(colors: TeamColors) {
   return StyleSheet.create({
     container: {
-      flex: 1,
       minHeight: 0,
     },
 

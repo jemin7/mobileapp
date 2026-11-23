@@ -45,7 +45,7 @@ function getApiMessage(data: unknown, fallback: string) {
     const message = (data as { message?: unknown }).message;
 
     if (Array.isArray(message)) {
-      return message.filter(Boolean).join(", ");
+      return message.filter(Boolean).join(", ").trim() || fallback;
     }
 
     if (typeof message === "string" && message.trim()) {

@@ -7,6 +7,7 @@ import {
   StyleSheet,
   View,
 } from "react-native";
+import LoadingSkeleton from "../../components/LoadingSkeleton";
 
 import { AppText as Text } from "../../components/InterTypography";
 import { SafeAreaView } from "react-native-safe-area-context";
@@ -70,13 +71,7 @@ export default function AttendanceScreen() {
 
           <View style={styles.historyList}>
             {isLoading ? (
-              <View style={styles.stateCard}>
-                <ActivityIndicator size="large" color={colors.primary} />
-                <Text style={styles.stateTitle}>Loading attendance</Text>
-                <Text style={styles.stateMessage}>
-                  Your attendance records will appear here.
-                </Text>
-              </View>
+              <LoadingSkeleton label="Loading attendance history" variant="cards" />
             ) : isError ? (
               <View style={styles.stateCard}>
                 <View style={styles.stateIconError}>

@@ -63,10 +63,12 @@ export async function login(
 
 export async function refreshMobileSession(
   refreshToken: string,
+  signal?: AbortSignal,
 ): Promise<MobileTokenResponse> {
   return apiRequest<MobileTokenResponse>("/api/mobile/v1/auth/refresh", {
     method: "POST",
     body: JSON.stringify({ refreshToken }),
+    signal,
     skipAuth: true,
   });
 }

@@ -1,12 +1,12 @@
 import { Ionicons } from "@expo/vector-icons";
 import { useMemo, useState } from "react";
 import {
-  ActivityIndicator,
   Pressable,
   ScrollView,
   StyleSheet,
   View,
 } from "react-native";
+import LoadingSkeleton from "./LoadingSkeleton";
 import { useRouter } from "expo-router";
 
 import { AppText as Text } from "./InterTypography";
@@ -145,10 +145,7 @@ export default function ManagerNotifications({ scope }: Props) {
       </View>
 
       {query.isLoading ? (
-        <View style={styles.stateCard}>
-          <ActivityIndicator color={colors.primary} />
-          <Text style={styles.stateText}>Loading notifications...</Text>
-        </View>
+        <LoadingSkeleton label="Loading notifications" count={2} />
       ) : feedItems.length === 0 && query.isError ? (
         <View style={styles.stateCard}>
           <Ionicons

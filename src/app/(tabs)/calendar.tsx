@@ -1,5 +1,6 @@
 
 import { Ionicons } from "@expo/vector-icons";
+import { useQuery } from "@tanstack/react-query";
 import { useEffect, useMemo, useState } from "react";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 
@@ -13,11 +14,13 @@ import {
   StyleSheet,
   View,
 } from "react-native";
+import LoadingSkeleton from "../../components/LoadingSkeleton";
 import type { AttendancePunchRecord } from "../../api/attendance";
 
 import { SafeAreaView } from "react-native-safe-area-context";
 
 import type { LeaveRequest } from "../../api/leave";
+import { getEmployeeRosterDays, type ManagerRosterDay } from "../../api/managerRoster";
 import type { TaskProject } from "../../api/tasks";
 import {
   AppText as Text,
@@ -35,7 +38,7 @@ import { useWeeklyOff } from "../../hooks/useWeeklyOff";
 import { useTheme } from "../../theme/ThemeProvider";
 import { useRouter } from "expo-router";
 
-type EventType = "attendance" | "leave" | "holiday" | "weeklyOff" | "task";
+type EventType = "attendance" | "leave" | "holiday" | "weeklyOff" | "roster" | "visit";
 
 type CalendarEvent = {
   id: string;
@@ -174,7 +177,9 @@ function getEventColor(type: EventType, colors: CalendarColors) {
       return colors.danger;
     case "weeklyOff":
       return colors.warning;
-    case "task":
+    case "roster":
+      return colors.primary;
+    case "visit":
       return colors.textSecondary;
   }
 }
@@ -189,8 +194,10 @@ function getEventIcon(type: EventType): keyof typeof Ionicons.glyphMap {
       return "sunny-outline";
     case "weeklyOff":
       return "bed-outline";
-    case "task":
-      return "checkbox-outline";
+    case "roster":
+      return "calendar-outline";
+    case "visit":
+      return "location-outline";
   }
 }
 
@@ -288,7 +295,8 @@ function buildCalendarEvents(
     id: number;
     date: string;
   }[],
-  tasks: TaskProject[],
+  rosterDays: ManagerRosterDay[],
+  siteVisits: TaskProject[],
 ) {
   const events: Record<string, CalendarEvent[]> = {};
 
@@ -341,28 +349,41 @@ function buildCalendarEvents(
     });
   });
 
-  tasks.forEach((task) => {
-    const date = getDateKey(
-      task.scheduleDateTime ?? task.dueAt ?? task.dueDate,
-    );
+  rosterDays.forEach((day) => {
+    addCalendarEvent(events, getDateKey(day.workDate), {
+      id: `roster-${day.id}`,
+      type: "roster",
+      ...getRosterDayLabel(day),
+    });
+  });
 
-    if (!date) return;
-
-    addCalendarEvent(events, date, {
-      id: `task-${task.id}`,
-      type: "task",
-      title: task.taskName?.trim() || `Task #${task.id}`,
-      detail: `Due date · ${task.status?.trim() || "Status unavailable"}`,
+  siteVisits.forEach((visit) => {
+    addCalendarEvent(events, getDateKey(visit.scheduleDateTime ?? visit.dueAt ?? visit.dueDate), {
+      id: `visit-${visit.id}`,
+      type: "visit",
+      title: visit.taskName?.trim() || `Visit #${visit.id}`,
+      detail: visit.site?.branchName || visit.site?.city || "Scheduled site visit",
     });
   });
 
   return events;
 }
 
+function getRosterDayLabel(day: ManagerRosterDay) {
+  switch (day.dayType) {
+    case "WEEKLY_OFF":
+      return { title: "Weekly off", detail: "Rostered day off" };
+    case "LEAVE":
+      return { title: "Leave", detail: day.leaveType || "Rostered leave" };
+    case "WORK":
+      return { title: day.workShift?.workShiftName?.trim() || "Work shift", detail: "Rostered work day" };
+  }
+}
+
 export default function CalendarScreen() {
   const router = useRouter();
   const { colors } = useTheme();
-  const { user } = useAuth();
+  const { user, accessToken } = useAuth();
   const employeeId = user?.employee?.id ?? 0;
   const styles = createStyles(colors);
 
@@ -373,7 +394,7 @@ export default function CalendarScreen() {
   const [selectedDate, setSelectedDate] = useState(() => toDateKey(new Date()));
 
   const [activeDaySection, setActiveDaySection] = useState<
-    "events" | "punches" | "sites" | "tasks" | "todo"
+    "events" | "punches" | "sites" | "roster" | "todo"
   >("punches");
 
   const [calendarTodos, setCalendarTodos] = useState<CalendarTodoStore>({});
@@ -474,12 +495,22 @@ export default function CalendarScreen() {
   const holidayQuery = useHolidays();
   const weeklyOffQuery = useWeeklyOff();
   const taskQuery = useTasks({ page: 1, limit: 100 });
+  const rosterQuery = useQuery({
+    queryKey: ["employee-roster-days", employeeId],
+    queryFn: () => getEmployeeRosterDays(employeeId, accessToken),
+    enabled: Boolean(employeeId && accessToken),
+    staleTime: 30_000,
+  });
 
   const attendance = attendanceQuery.data ?? [];
   const leaveRequests = leaveQuery.data ?? [];
   const holidays = holidayQuery.data ?? [];
   const weeklyOffs = weeklyOffQuery.data ?? [];
-  const tasks = taskQuery.data?.items ?? [];
+  const rosterDays = rosterQuery.data ?? [];
+  const siteVisits = useMemo(
+    () => (taskQuery.data?.items ?? []).filter((task) => /site visit|customer visit/i.test(task.taskType ?? "")),
+    [taskQuery.data?.items],
+  );
 
   const eventMap = useMemo(
     () =>
@@ -488,33 +519,17 @@ export default function CalendarScreen() {
         leaveRequests,
         holidays,
         weeklyOffs,
-        tasks,
+        rosterDays,
+        siteVisits,
       ),
-    [attendance, leaveRequests, holidays, weeklyOffs, tasks],
+    [attendance, leaveRequests, holidays, weeklyOffs, rosterDays, siteVisits],
   );
 
   const selectedEvents = eventMap[selectedDate] ?? [];
 
-  const selectedDayTasks = useMemo(
-    () =>
-      tasks.filter((task) => {
-        const taskDate = getDateKey(
-          task.scheduleDateTime ?? task.dueAt ?? task.dueDate,
-        );
-
-        return taskDate === selectedDate;
-      }),
-    [tasks, selectedDate],
-  );
-
-  const selectedSiteVisits = selectedDayTasks.filter((task) => {
-    const type = (task.taskType ?? "").toLowerCase();
-
-    return type.includes("site visit") || type.includes("customer visit");
-  });
-
-  const selectedRegularTasks = selectedDayTasks.filter(
-    (task) => !selectedSiteVisits.some((visit) => visit.id === task.id),
+  const selectedRosterDays = rosterDays.filter((day) => getDateKey(day.workDate) === selectedDate);
+  const selectedSiteVisits = siteVisits.filter(
+    (visit) => getDateKey(visit.scheduleDateTime ?? visit.dueAt ?? visit.dueDate) === selectedDate,
   );
 
   const selectedDateTodos = calendarTodos[selectedDate] ?? [];
@@ -648,6 +663,7 @@ export default function CalendarScreen() {
     leaveQuery.isError ||
     holidayQuery.isError ||
     weeklyOffQuery.isError ||
+    rosterQuery.isError ||
     taskQuery.isError;
 
   const isLoading =
@@ -655,6 +671,7 @@ export default function CalendarScreen() {
     leaveQuery.isLoading ||
     holidayQuery.isLoading ||
     weeklyOffQuery.isLoading ||
+    rosterQuery.isLoading ||
     taskQuery.isLoading;
 
   const changeMonth = (offset: number) => {
@@ -846,7 +863,7 @@ export default function CalendarScreen() {
                 [
                   { id: "punches", label: "Attendance", icon: "time-outline" },
                   { id: "sites", label: "Visits", icon: "location-outline" },
-                  { id: "tasks", label: "Tasks", icon: "checkbox-outline" },
+                  { id: "roster", label: "Roster", icon: "calendar-outline" },
                   { id: "todo", label: "ToDo", icon: "list-outline" },
                 ] as const
               ).map((section) => {
@@ -956,12 +973,7 @@ export default function CalendarScreen() {
                   </View>
 
                   {punchQuery.isLoading ? (
-                    <View style={styles.punchEmpty}>
-                      <ActivityIndicator size="large" color={colors.primary} />
-                      <Text style={styles.punchEmptyText}>
-                        Loading attendance punches...
-                      </Text>
-                    </View>
+                    <LoadingSkeleton label="Loading attendance punches" count={2} />
                   ) : punchQuery.isError ? (
                     <View style={styles.punchEmpty}>
                       <Ionicons
@@ -1033,59 +1045,46 @@ export default function CalendarScreen() {
                     </View>
                   )}
                 </>
-              ) : activeDaySection === "tasks" ? (
+              ) : activeDaySection === "roster" ? (
                 <>
                   <View style={styles.punchSectionHeader}>
-                    <Text style={styles.punchSectionTitle}>Tasks</Text>
-                    <Text style={styles.punchCount}>
-                      {selectedRegularTasks.length} tasks
-                    </Text>
+                    <Text style={styles.punchSectionTitle}>Roster</Text>
                   </View>
 
-                  {selectedRegularTasks.length === 0 ? (
+                  {rosterQuery.isLoading ? (
+                    <LoadingSkeleton label="Loading roster" count={1} />
+                  ) : rosterQuery.isError ? (
                     <View style={styles.punchEmpty}>
-                      <Ionicons
-                        name="checkbox-outline"
-                        size={30}
-                        color={colors.textSecondary}
-                      />
-                      <Text style={styles.punchEmptyTitle}>
-                        No tasks for this day
-                      </Text>
+                      <Text style={styles.punchEmptyTitle}>Couldn&apos;t load roster</Text>
+                      <Pressable onPress={() => void rosterQuery.refetch()} accessibilityRole="button">
+                        <Text style={styles.punchEmptyText}>Try again</Text>
+                      </Pressable>
+                    </View>
+                  ) : selectedRosterDays.length === 0 ? (
+                    <View style={styles.punchEmpty}>
+                      <Ionicons name="calendar-outline" size={30} color={colors.textSecondary} />
+                      <Text style={styles.punchEmptyTitle}>No roster for this day</Text>
                       <Text style={styles.punchEmptyText}>
-                        No assigned tasks are scheduled for this date.
+                        There is no roster assignment for the selected date.
                       </Text>
                     </View>
                   ) : (
                     <View style={styles.dayTaskList}>
-                      {selectedRegularTasks.map((task) => (
-                        <View key={String(task.id)} style={styles.dayTaskCard}>
-                          <View style={styles.dayTaskIcon}>
-                            <Ionicons
-                              name="clipboard-outline"
-                              size={19}
-                              color={colors.primary}
-                            />
+                      {selectedRosterDays.map((day) => {
+                        const { title, detail } = getRosterDayLabel(day);
+
+                        return (
+                          <View key={day.id} style={styles.dayTaskCard}>
+                            <View style={styles.dayTaskIcon}>
+                              <Ionicons name="calendar-outline" size={19} color={colors.primary} />
+                            </View>
+                            <View style={styles.dayTaskInfo}>
+                              <Text style={styles.dayTaskTitle}>{title}</Text>
+                              <Text style={styles.dayTaskMeta}>{detail}</Text>
+                            </View>
                           </View>
-
-                          <View style={styles.dayTaskInfo}>
-                            <Text style={styles.dayTaskTitle}>
-                              {task.taskName?.trim() || `Task #${task.id}`}
-                            </Text>
-
-                            <Text style={styles.dayTaskMeta}>
-                              {task.taskCode || "Assigned task"}
-                              {task.priority
-                                ? ` · ${task.priority} priority`
-                                : ""}
-                            </Text>
-                          </View>
-
-                          <Text style={styles.dayTaskStatus}>
-                            {task.status || "Unknown"}
-                          </Text>
-                        </View>
-                      ))}
+                        );
+                      })}
                     </View>
                   )}
                 </>
@@ -1161,12 +1160,7 @@ export default function CalendarScreen() {
                   </View>
 
                   {todoLoading ? (
-                    <View style={styles.punchEmpty}>
-                      <ActivityIndicator size="large" color={colors.primary} />
-                      <Text style={styles.punchEmptyText}>
-                        Loading your ToDos...
-                      </Text>
-                    </View>
+                    <LoadingSkeleton label="Loading ToDos" count={2} />
                   ) : !employeeId ? (
                     <View style={styles.punchEmpty}>
                       <Text style={styles.punchEmptyText}>

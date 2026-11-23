@@ -3,8 +3,6 @@ import { Ionicons } from "@expo/vector-icons";
 import { AppText as Text } from "./InterTypography";
 
 import { useTheme } from "../theme/ThemeProvider";
-import HomeSectionMenu, { type HomeSection } from "./HomeSectionMenu";
-import { useManagerScope } from "../hooks/useManagerScope";
 import HomeNavigationDrawer from "./HomeNavigationDrawer";
 type HomeHeaderProps = {
   photoUri?: string | null;
@@ -12,8 +10,6 @@ type HomeHeaderProps = {
   initials: string;
   onProfilePress?: () => void;
   onCalendarPress?: () => void;
-  activeSection: HomeSection;
-  onSectionSelect: (section: HomeSection) => void;
   onDrawerNavigate: () => void;
 };
 
@@ -37,12 +33,9 @@ export default function HomeHeader({
   photoUri,
   onProfilePress,
   onCalendarPress,
-  activeSection,
-  onSectionSelect,
   onDrawerNavigate,
 }: HomeHeaderProps) {
   const { colors } = useTheme();
-  const { hasReportees } = useManagerScope();
 
   const styles = createStyles(colors);
   const greeting = getGreeting();
@@ -88,13 +81,6 @@ export default function HomeHeader({
 
       {/* Right side - evenly spaced navigation buttons */}
       <View style={styles.actions}>
-        {hasReportees && (
-          <HomeSectionMenu
-            activeSection={activeSection}
-            onSelect={onSectionSelect}
-          />
-        )}
-
         <Pressable
           onPress={onCalendarPress}
           style={({ pressed }) => [
@@ -111,7 +97,6 @@ export default function HomeHeader({
           userName={userName}
           initials={initials}
           photoUri={photoUri}
-          // hasReportees={hasReportees}
           showManagement={true}
         />
       </View>

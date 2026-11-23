@@ -52,7 +52,10 @@
    * Synchronize server time with the monotonic clock.
    * Call this when the user is authenticated and a network is available.
    */
-  export async function syncServerTime(token: string): Promise<ServerTimeAnchor> {
+  export async function syncServerTime(
+    token: string,
+    signal?: AbortSignal,
+  ): Promise<ServerTimeAnchor> {
     if (!token.trim()) {
       throw new Error("Authentication is required to synchronize server time.");
     }
@@ -65,6 +68,7 @@
     }>("/api/mobile/v1/attendance/server-time", {
       method: "GET",
       token,
+      ...(signal ? { signal } : {}),
     });
 
     const endMonotonicMs = getMonotonicTimeMs();
@@ -192,8 +196,27 @@
   /**
    * Get a trusted attendance punch time.
    */
-  export async function getTrustedPunchTime(): Promise<TrustedPunchTime> {
+  export async function getTrustedPunchTime(employeeId?: number): Promise<TrustedPunchTime> {
     const snapshot = await getTrustedClockSnapshot();
+
+    if (employeeId != null) {
+      // Read the claims to check local ownership and age. The server verifies the signature.
+      let owner: unknown;
+      let expiresAt: unknown;
+      try {
+        const encoded = snapshot.timeProof.split(".")[1].replace(/-/g, "+").replace(/_/g, "/");
+        const claims = JSON.parse(atob(encoded.padEnd(Math.ceil(encoded.length / 4) * 4, "=")));
+        owner = claims.employeeId;
+        expiresAt = claims.exp;
+      } catch {
+        throw new Error("Reconnect to refresh your attendance time proof.");
+      }
+
+      if (owner !== employeeId || typeof expiresAt !== "number" ||
+          expiresAt * 1000 <= snapshot.trustedUtcMs) {
+        throw new Error("Reconnect to refresh your attendance time proof.");
+      }
+    }
 
     return {
       punchTime: snapshot.indiaWallClock,

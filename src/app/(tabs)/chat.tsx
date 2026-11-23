@@ -27,6 +27,7 @@ import {
   StyleSheet,
   View,
 } from "react-native";
+import LoadingSkeleton from "../../components/LoadingSkeleton";
 import * as ImagePicker from "expo-image-picker";
 import * as DocumentPicker from "expo-document-picker";
 import { File } from "expo-file-system";
@@ -1722,12 +1723,7 @@ export default function ChatScreen() {
             </View>
 
             {loading ? (
-              <View style={styles.centerState}>
-                <ActivityIndicator size="large" color={colors.primary} />
-                <Text style={styles.stateMessage}>
-                  Loading conversations...
-                </Text>
-              </View>
+              <LoadingSkeleton label="Loading conversations" count={4} style={styles.listContent} />
             ) : error && conversations.length === 0 ? (
               <View style={styles.centerState}>
                 <Ionicons

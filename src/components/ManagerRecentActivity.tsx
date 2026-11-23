@@ -1,5 +1,6 @@
 import { Ionicons } from "@expo/vector-icons";
-import { ActivityIndicator, Pressable, StyleSheet, View } from "react-native";
+import { Pressable, StyleSheet, View } from "react-native";
+import LoadingSkeleton from "./LoadingSkeleton";
 
 import { AppText as Text } from "./InterTypography";
 import { useRecentActivity } from "../hooks/useNotifications";
@@ -44,10 +45,7 @@ export default function ManagerRecentActivity({ scope }: Props) {
       </View>
 
       {query.isLoading ? (
-        <View style={styles.stateCard}>
-          <ActivityIndicator color={colors.primary} />
-          <Text style={styles.stateText}>Loading recent activity...</Text>
-        </View>
+        <LoadingSkeleton label="Loading recent activity" count={2} />
       ) : query.isError ? (
         <View style={styles.stateCard}>
           <Ionicons

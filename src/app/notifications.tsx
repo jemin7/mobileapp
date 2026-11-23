@@ -9,6 +9,7 @@ import {
   StyleSheet,
   View,
 } from "react-native";
+import LoadingSkeleton from "../components/LoadingSkeleton";
 
 import { AppText as Text } from "../components/InterTypography";
 import { SafeAreaView } from "react-native-safe-area-context";
@@ -17,7 +18,8 @@ import type {
   EmployeeNotification,
   NotificationFeedScope,
 } from "../api/notifications";
-import { useNotifications } from "../hooks/useNotifications";
+import { useManagerScope } from "../hooks/useManagerScope";
+import { useNotificationTimeline, type NotificationTimelineItem } from "../hooks/useNotifications";
 import { useTheme } from "../theme/ThemeProvider";
 
 type NotificationColors = {
@@ -37,26 +39,6 @@ type NotificationColors = {
   white: string;
 };
 
-function deduplicateNotifications(
-  items: EmployeeNotification[],
-): EmployeeNotification[] {
-  const unique = new Map<string, EmployeeNotification>();
-
-  items.forEach((notification) => {
-    const key = [
-      notification.kind,
-      notification.id,
-      notification.at,
-      notification.subjectEmployeeId ?? "self",
-    ].join("-");
-
-    if (!unique.has(key)) {
-      unique.set(key, notification);
-    }
-  });
-
-  return Array.from(unique.values());
-}
 export default function NotificationsScreen() {
   const router = useRouter();
 
@@ -71,17 +53,22 @@ export default function NotificationsScreen() {
 
   const { colors } = useTheme();
 
-  const { data, isLoading, isError, error, refetch, isRefetching } =
-    useNotifications(notificationScope);
-  const styles = createStyles(colors);
-  const allNotifications = useMemo(
-    () =>
-      deduplicateNotifications([
-        ...(data?.recent ?? []),
-        ...(data?.older ?? []),
-      ]).sort((a, b) => new Date(b.at).getTime() - new Date(a.at).getTime()),
-    [data?.recent, data?.older],
+  const { hasReportees } = useManagerScope(requestedScope === "all");
+  const includeTeam = requestedScope === "all" && hasReportees;
+  const {
+    notifications: allNotifications,
+    hasMore,
+    hasPartialError,
+    isLoading,
+    isError,
+    error,
+    refetch,
+    isRefetching,
+  } = useNotificationTimeline(
+    requestedScope === "all" ? "personal" : notificationScope,
+    includeTeam,
   );
+  const styles = createStyles(colors);
 
   const hasNotifications = allNotifications.length > 0;
 
@@ -95,7 +82,8 @@ export default function NotificationsScreen() {
     else router.replace("/(tabs)");
   };
 
-  const openNotification = (notification: EmployeeNotification) => {
+  const openNotification = (notification: NotificationTimelineItem) => {
+    const sourceScope = notification.sourceScope;
     const href = notification.href?.trim();
 
     const messageId =
@@ -106,7 +94,7 @@ export default function NotificationsScreen() {
     const normalizedHref = href?.toLowerCase() ?? "";
 
     if (
-      notificationScope &&
+      sourceScope !== "personal" &&
       (/\/chat(?:\/|[?#]|$)/.test(normalizedHref) ||
         /[?&]tab=messaging(?:&|$)/.test(normalizedHref) ||
         /employee[-_]?memo/.test(normalizedHref))
@@ -119,7 +107,7 @@ export default function NotificationsScreen() {
     }
 
     if (
-      notificationScope &&
+      sourceScope !== "personal" &&
       (/holiday|calendar/.test(normalizedHref) ||
         notification.kind === "holiday")
     ) {
@@ -128,7 +116,7 @@ export default function NotificationsScreen() {
     }
 
     if (
-      notificationScope === "reportees" &&
+      sourceScope === "reportees" &&
       notification.kind === "leave" &&
       /approval pending|needs your approval/i.test(
         `${notification.title} ${notification.body}`,
@@ -138,7 +126,7 @@ export default function NotificationsScreen() {
       return;
     }
 
-    if (notificationScope && notification.subjectEmployeeId) {
+    if (sourceScope !== "personal" && notification.subjectEmployeeId) {
       router.push({
         pathname: "/my-team/employee/[id]",
         params: { id: String(notification.subjectEmployeeId) },
@@ -214,16 +202,13 @@ export default function NotificationsScreen() {
           showsVerticalScrollIndicator={false}
           contentContainerStyle={styles.content}
         >
+          {hasPartialError && (
+            <Pressable onPress={() => void refetch()} accessibilityRole="button">
+              <Text style={styles.stateMessage}>Some notifications couldn&apos;t load. Tap to retry.</Text>
+            </Pressable>
+          )}
           {isLoading ? (
-            <View style={styles.stateCard}>
-              <View style={styles.stateIcon}>
-                <ActivityIndicator size="large" color={colors.primary} />
-              </View>
-              <Text style={styles.stateTitle}>Loading notifications</Text>
-              <Text style={styles.stateMessage}>
-                Getting your latest updates…
-              </Text>
-            </View>
+            <LoadingSkeleton label="Loading notifications" count={4} />
           ) : isError ? (
             <View style={styles.stateCard}>
               <View style={styles.stateIcon}>
@@ -284,7 +269,7 @@ export default function NotificationsScreen() {
                 colors={colors}
               />
 
-              {data?.hasMore && (
+              {hasMore && (
                 <Text style={styles.moreHint}>
                   Showing the most recent notifications available.
                 </Text>
@@ -298,8 +283,8 @@ export default function NotificationsScreen() {
 }
 
 type NotificationSectionProps = {
-  notifications: EmployeeNotification[];
-  onPress: (notification: EmployeeNotification) => void;
+  notifications: NotificationTimelineItem[];
+  onPress: (notification: NotificationTimelineItem) => void;
   colors: NotificationColors;
 };
 
@@ -326,8 +311,8 @@ function NotificationSection({
 }
 
 type NotificationRowProps = {
-  notification: EmployeeNotification;
-  onPress: (notification: EmployeeNotification) => void;
+  notification: NotificationTimelineItem;
+  onPress: (notification: NotificationTimelineItem) => void;
   isLast: boolean;
   colors: NotificationColors;
 };

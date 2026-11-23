@@ -3,7 +3,6 @@ import { Pressable, StyleSheet, View } from "react-native";
 
 import { AppText as Text } from "./InterTypography";
 
-import DashboardNotifications from "./DashboardNotifications";
 import { useManagerDirectReporteesDashboard } from "../hooks/useManagerDirectReporteesDashboard";
 import { useTheme } from "../theme/ThemeProvider";
 import { useRouter } from "expo-router";
@@ -129,7 +128,6 @@ export default function MyReporteesSection({
           </Pressable>
         ) : null}
       </View>
-      <DashboardNotifications scope="reportees" />
     </View>
   );
 }
@@ -206,7 +204,6 @@ function MetricCard({
 function createStyles(colors: Colors, metricCardHeight: number) {
   return StyleSheet.create({
     container: {
-      flex: 1,
       minHeight: 0,
     },
     content: {

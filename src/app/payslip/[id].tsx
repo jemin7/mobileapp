@@ -2,12 +2,12 @@
 import { Ionicons } from "@expo/vector-icons";
 import { useLocalSearchParams, useRouter } from "expo-router";
 import {
-  ActivityIndicator,
   Pressable,
   ScrollView,
   StyleSheet,
   View,
 } from "react-native";
+import LoadingSkeleton from "../../components/LoadingSkeleton";
 import { SafeAreaView } from "react-native-safe-area-context";
 
 import { AppText as Text } from "../../components/InterTypography";
@@ -37,10 +37,7 @@ export default function PayslipDetailsScreen() {
         </Pressable>
 
         {isLoading ? (
-          <View style={styles.stateCard}>
-            <ActivityIndicator size="large" color={colors.primary} />
-            <Text style={styles.stateTitle}>Loading payslip...</Text>
-          </View>
+          <LoadingSkeleton label="Loading payslip" variant="details" />
         ) : isError || !record ? (
           <View style={styles.stateCard}>
             <Ionicons

@@ -7,7 +7,6 @@ import {
   getTeamReimbursementApprovals,
   getTeamAdvanceApprovals,
   getMyRegularisationApprovals,
-  getMyPendingWorkflowAssignments,
 } from "../api/approvals";
 import {
   getCompanyModuleAccess,
@@ -111,47 +110,33 @@ export function useTeamApprovals() {
         return emptyResult;
       }
 
-      const [
-        scope,
-        [leaveResult, reimbursementResult, advanceResult, regularisationResult, assignmentResult],
-      ] = await Promise.all([
-        getManagerScope(accessToken),
-        Promise.allSettled([
-        moduleAccess.leave
-          ? getTeamLeaveApprovals(employeeId, accessToken)
-          : Promise.resolve([]),
-        moduleAccess.reimbursement
-          ? getTeamReimbursementApprovals(employeeId, accessToken)
-          : Promise.resolve([]),
-        moduleAccess.advance
-          ? getTeamAdvanceApprovals(employeeId, accessToken)
-          : Promise.resolve([]),
-        moduleAccess.regularisation
-          ? getMyRegularisationApprovals(accessToken)
-          : Promise.resolve([]),
-        moduleAccess.regularisation
-          ? getMyPendingWorkflowAssignments(accessToken)
-          : Promise.resolve([]),
-        ] as const),
-      ]);
+      const [scope, leaveResult, reimbursementResult, advanceResult, regularisationResult] =
+        await Promise.allSettled([
+          getManagerScope(accessToken),
+          moduleAccess.leave ? getTeamLeaveApprovals(employeeId, accessToken) : Promise.resolve([]),
+          moduleAccess.reimbursement ? getTeamReimbursementApprovals(employeeId, accessToken) : Promise.resolve([]),
+          moduleAccess.advance ? getTeamAdvanceApprovals(employeeId, accessToken) : Promise.resolve([]),
+          moduleAccess.regularisation ? getMyRegularisationApprovals(accessToken) : Promise.resolve([]),
+        ] as const);
 
+      const managerScope = scope.status === "fulfilled" ? scope.value : null;
+      const canLoadTeamRequests = isCompanyOwner || managerScope != null;
       const leaveApplications = readApprovalList(leaveResult);
       const reimbursements = readApprovalList(reimbursementResult);
       const advances = readApprovalList(advanceResult);
-      const regularisations = readApprovalList(regularisationResult);
-      const pendingAssignments = readApprovalList(assignmentResult);
+      const pendingRegularisations = readApprovalList(regularisationResult);
       const unavailableCategories = [
-        ...(approvalListFailed(leaveResult) ? ["leave"] : []),
-        ...(approvalListFailed(reimbursementResult) ? ["reimbursement"] : []),
-        ...(approvalListFailed(advanceResult) ? ["advance"] : []),
-        ...(approvalListFailed(regularisationResult) || approvalListFailed(assignmentResult)
-          ? ["regularisation"]
-          : []),
+        ...(moduleAccess.leave && (!canLoadTeamRequests || approvalListFailed(leaveResult)) ? ["leave"] : []),
+        ...(moduleAccess.reimbursement && (!canLoadTeamRequests || approvalListFailed(reimbursementResult)) ? ["reimbursement"] : []),
+        ...(moduleAccess.advance && (!canLoadTeamRequests || approvalListFailed(advanceResult)) ? ["advance"] : []),
+        ...(approvalListFailed(regularisationResult) ? ["regularisation"] : []),
       ];
 
-      const reporteeIds = new Set(
-        (scope.reporteeIds ?? []).filter((id) => id !== employeeId),
-      );
+      const reporteeIds = new Set([
+        ...(managerScope?.reporteeIds ?? []),
+        ...(managerScope?.directReporteeIds ?? []),
+        ...(managerScope?.reportees ?? []).map((reportee) => reportee.id),
+      ]);
 
       const canReviewEmployee = (targetEmployeeId: number) =>
         targetEmployeeId !== employeeId &&
@@ -185,60 +170,10 @@ export function useTeamApprovals() {
           canReviewEmployee(item.manageEmployeeID) && item.status === "Pending",
       );
 
-      const actionableAssignmentsByRequestId = new Map(
-        pendingAssignments
-          .filter(
-            (assignment) =>
-              String(assignment.approvalRequest?.status).toUpperCase() ===
-              "PENDING",
-          )
-          .map(
-            (assignment) =>
-              [assignment.approvalRequest.id, assignment] as const,
-          ),
-      );
-
-      const pendingRegularisations = regularisations.flatMap((item) => {
-        const approval = item.approval;
-
-        if (
-          !approval ||
-          String(approval.requestStatus).toUpperCase() !== "PENDING"
-        ) {
-          return [];
-        }
-
-        const actionableAssignment = actionableAssignmentsByRequestId.get(
-          approval.requestID,
-        );
-
-        if (!actionableAssignment) {
-          return [];
-        }
-
-        const step = actionableAssignment.approvalRequestStep;
-
-        return [
-          {
-            ...item,
-            approval: {
-              ...approval,
-              assignmentID: actionableAssignment.id,
-              assignmentStatus: actionableAssignment.status,
-              stepNo: step.stepNo,
-              stepStatus: step.status,
-              canReject: step.canRejectSnapshot,
-              canSendBack: step.canSendBackSnapshot,
-            },
-            canApprove: true,
-          },
-        ];
-      });
-
       return {
         employeeId,
         isCompanyOwner,
-        hasReportees: scope.hasReportees,
+        hasReportees: managerScope?.hasReportees ?? false,
         hasApprovalsAccess: true,
         moduleAccess,
         pendingLeave,

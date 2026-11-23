@@ -248,12 +248,6 @@ export default function LoginScreen() {
                 <Text style={styles.forgotText}>Forgot password?</Text>
               </Pressable>
 
-              <View style={styles.footer}>
-                <Text style={styles.legalText}>
-                  By logging in, you acknowledge that you have read and agree to be
-                  bound by the EN-Time HR Terms of Service and Privacy Policy.
-                </Text>
-              </View>
             </View>
           </View>
           <Text style={styles.copyright}>
@@ -373,8 +367,6 @@ const styles = StyleSheet.create({
     backgroundColor: "#FEF3F2",
   },
   errorText: { color: "#D92D20", fontSize: 13, lineHeight: 19, flex: 1 },
-  footer: { width: "100%", alignSelf: "center", paddingTop: 2 },
-  legalText: { textAlign: "center", fontSize: 11, color: "#8592A5", lineHeight: 17 },
   copyright: {
     marginTop: 9,
     textAlign: "center",

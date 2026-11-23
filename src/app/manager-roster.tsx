@@ -14,6 +14,7 @@ import {
   StyleSheet,
   View,
 } from "react-native";
+import LoadingSkeleton from "../components/LoadingSkeleton";
 
 import { AppText as Text } from "../components/InterTypography";
 import { SafeAreaView } from "react-native-safe-area-context";
@@ -520,10 +521,7 @@ export default function ManagerRosterScreen() {
           }
         >
           {isScopeLoading || isLoading ? (
-            <View style={styles.stateCard}>
-              <ActivityIndicator size="large" color={colors.primary} />
-              <Text style={styles.stateText}>Loading team roster…</Text>
-            </View>
+            <LoadingSkeleton label="Loading team roster" />
           ) : isScopeError ? (
             <View style={styles.stateCard}>
               <Ionicons

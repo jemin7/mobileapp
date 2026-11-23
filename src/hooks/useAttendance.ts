@@ -110,6 +110,7 @@ export function usePunchAttendance() {
   const queryClient = useQueryClient();
 
   return useMutation({
+    networkMode: "always",
     mutationFn: (data: PunchAttendanceRequest) => {
       if (!accessToken) {
         throw new Error("Your session has expired. Please log in again.");

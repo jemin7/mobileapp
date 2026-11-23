@@ -9,6 +9,7 @@ import {
   StyleSheet,
   View,
 } from "react-native";
+import LoadingSkeleton from "../components/LoadingSkeleton";
 import { useState } from "react";
 import {
   getEmployeePhotoUri,
@@ -141,9 +142,9 @@ export default function ProfileScreen() {
   if (isLoading) {
     return (
       <SafeAreaView style={styles.safeArea}>
-        <View style={styles.loading}>
-          <ActivityIndicator size="large" color={colors.primary} />
-        </View>
+        <ScrollView contentContainerStyle={styles.content}>
+          <LoadingSkeleton label="Loading profile" variant="details" />
+        </ScrollView>
       </SafeAreaView>
     );
   }
@@ -407,12 +408,6 @@ function createStyles(colors: {
       paddingHorizontal: 20,
       paddingTop: 10,
       paddingBottom: 40,
-    },
-
-    loading: {
-      flex: 1,
-      alignItems: "center",
-      justifyContent: "center",
     },
 
     header: {

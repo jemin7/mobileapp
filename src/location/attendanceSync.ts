@@ -43,7 +43,7 @@ async function performAttendanceSync(
 
   const network = await NetInfo.fetch();
 
-  if (!network.isConnected || network.isInternetReachable === false) {
+  if (!network.isConnected) {
     return 0;
   }
 
@@ -103,6 +103,8 @@ async function performAttendanceSync(
     }
 
     await markAttendanceEventSyncing(event.id);
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 15000);
 
     try {
       const punch = await syncQueuedAttendancePunch(
@@ -118,6 +120,7 @@ async function performAttendanceSync(
           timeProof: event.timeProof,
         },
         token,
+        controller.signal,
       );
 
       await markAttendanceEventSynced(event.id, punch.id);
@@ -142,6 +145,8 @@ async function performAttendanceSync(
       // Preserve queue order.
       // Resolve this event before processing later punches.
       break;
+    } finally {
+      clearTimeout(timeout);
     }
   }
 

@@ -12,6 +12,7 @@ import { SafeAreaProvider } from "react-native-safe-area-context";
 import { useEffect, useRef } from "react";
 
 import { AuthProvider, useAuth } from "../auth/AuthProvider";
+import { MobilePolicyGate } from "../auth/MobilePolicyGate";
 import { PERSISTED_QUERY_CACHE_MAX_AGE_MS } from "../queryCachePersister";
 import { ThemeProvider, useTheme } from "../theme/ThemeProvider";
 
@@ -67,6 +68,7 @@ for (const queryKey of persistedQueryKeys) {
 
 onlineManager.setEventListener((setOnline) =>
   NetInfo.addEventListener((state) => {
+    // A LAN backend can be reachable even when Android cannot validate internet access.
     setOnline(state.isConnected === true);
   }),
 );
@@ -412,7 +414,9 @@ export default function RootLayout() {
       <SafeAreaProvider>
         <ThemeProvider>
           <AuthProvider>
-            <AppLayout />
+            <MobilePolicyGate>
+              <AppLayout />
+            </MobilePolicyGate>
           </AuthProvider>
         </ThemeProvider>
       </SafeAreaProvider>

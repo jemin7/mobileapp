@@ -8,6 +8,7 @@ import {
   StyleSheet,
   View,
 } from "react-native";
+import LoadingSkeleton from "../../components/LoadingSkeleton";
 
 import { AppText as Text } from "../../components/InterTypography";
 import { SafeAreaView } from "react-native-safe-area-context";
@@ -57,6 +58,7 @@ export default function LeaveScreen() {
     data: leaveBalance,
     isLoading: balanceLoading,
     isError: balanceError,
+    error: balanceErrorDetails,
     refetch: refetchBalance,
     isFetching: balanceFetching,
   } = useLeaveBalance();
@@ -145,18 +147,12 @@ export default function LeaveScreen() {
             </View>
 
             {balanceLoading ? (
-              <StateCard
-                icon="hourglass-outline"
-                title="Loading leave balance"
-                message="Your available leave days will appear here."
-                loading
-                colors={colors}
-              />
+              <LoadingSkeleton label="Loading leave balance" variant="metrics" count={4} />
             ) : balanceError ? (
               <StateCard
                 icon="cloud-offline-outline"
                 title="Unable to load leave balance"
-                message="Check your connection and try again when the service is available."
+                message={balanceErrorDetails?.message?.trim() || "Check your connection and try again."}
                 actionLabel="Try again"
                 onAction={() => void refetchBalance()}
                 loading={balanceFetching}
@@ -212,13 +208,7 @@ export default function LeaveScreen() {
               ) : null}
             </View>
             {requestsLoading ? (
-              <StateCard
-                icon="hourglass-outline"
-                title="Loading leave requests"
-                message="Your submitted applications will appear here."
-                loading
-                colors={colors}
-              />
+              <LoadingSkeleton label="Loading leave requests" variant="cards" />
             ) : requestsError ? (
               <StateCard
                 icon="cloud-offline-outline"

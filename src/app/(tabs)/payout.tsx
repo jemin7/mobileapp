@@ -13,6 +13,7 @@ import {
   Modal,
   View,
 } from "react-native";
+import LoadingSkeleton from "../../components/LoadingSkeleton";
 import { useInfinitePayslips } from "../../hooks/usePayout";
 import type { PayslipRecord } from "../../api/payout";
 import { AppText as Text } from "../../components/InterTypography";
@@ -420,10 +421,7 @@ export default function PayoutScreen() {
         }
         ListEmptyComponent={
           isLoading ? (
-            <View style={styles.emptyState}>
-              <ActivityIndicator size="large" color={colors.primary} />
-              <Text style={styles.emptyTitle}>Loading payslips...</Text>
-            </View>
+            <LoadingSkeleton label="Loading payslips" />
           ) : isError ? (
             <View style={styles.emptyState}>
               <Ionicons

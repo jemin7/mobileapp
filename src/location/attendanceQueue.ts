@@ -229,25 +229,19 @@ export async function getOpenPunchInEvent(
 ): Promise<string | null> {
   const db = await getDatabase();
 
-  const result = await db.getFirstAsync<{
+  const latest = await db.getFirstAsync<{
     clientEventId: string;
+    checkType: AttendanceQueueEvent["checkType"];
   }>(
-    `SELECT punchIn.clientEventId
- FROM attendance_events AS punchIn
- LEFT JOIN attendance_events AS punchOut
-   ON punchOut.referenceEventId = punchIn.clientEventId
-   AND punchOut.checkType = 'CHECK_OUT'
-   AND punchOut.permanentFailure = 0
- WHERE punchIn.employeeId = ?
-   AND punchIn.checkType = 'CHECK_IN'
-   AND punchIn.permanentFailure = 0
-   AND punchOut.id IS NULL
- ORDER BY punchIn.id DESC
- LIMIT 1`,
+    `SELECT clientEventId, checkType
+     FROM attendance_events
+     WHERE employeeId = ? AND permanentFailure = 0
+     ORDER BY id DESC
+     LIMIT 1`,
     employeeId,
   );
 
-  return result?.clientEventId ?? null;
+  return latest?.checkType === "CHECK_IN" ? latest.clientEventId : null;
 }
 
 /**

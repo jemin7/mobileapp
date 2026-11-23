@@ -77,6 +77,8 @@ export type WorkflowAssignment = {
     id: number;
     subjectType: string;
     subjectID: number;
+    subjectEmployeeID?: number | null;
+    workflowNameSnapshot?: string | null;
     status: string;
     currentStepNo: number | null;
     allowAnySameDesignationSnapshot?: boolean;
@@ -106,7 +108,7 @@ export function getTeamReimbursementApprovals(
   token: string | null,
 ) {
   return apiRequest<TeamReimbursementApproval[]>(
-    `/reimbursement/team/${managerId}`,
+    `/reimbursement/employee/${managerId}`,
     { method: "GET", token },
   );
 }
@@ -116,23 +118,70 @@ export function getTeamAdvanceApprovals(
   token: string | null,
 ) {
   return apiRequest<TeamAdvanceApproval[]>(
-    `/salary-advance/team/${managerId}`,
+    `/salary-advance/employee/${managerId}`,
     { method: "GET", token },
   );
 }
 
-export function getMyRegularisationApprovals(token: string | null) {
-  return apiRequest<RegularisationApproval[]>(
-    "/approval-requests/my-regularisations",
+export async function getMyRegularisationApprovals(token: string | null) {
+  const assignments = await apiRequest<WorkflowAssignment[]>(
+    "/approval-requests/my-pending",
     { method: "GET", token },
   );
-}
+  const attendanceTypes = [
+    "ATTENDANCE_REGULARISATION",
+    "ATTENDANCE_REGULARIZATION",
+    "ATTENDANCE_REGULARISE",
+  ];
 
-export function getMyPendingWorkflowAssignments(token: string | null) {
-  return apiRequest<WorkflowAssignment[]>("/approval-requests/my-pending", {
-    method: "GET",
-    token,
-  });
+  const pending = new Map<number, WorkflowAssignment>();
+  for (const assignment of assignments) {
+    const request = assignment.approvalRequest;
+    if (
+      request?.status === "PENDING" &&
+      attendanceTypes.includes(request.subjectType?.trim().toUpperCase()) &&
+      Number.isSafeInteger(request.subjectID) &&
+      request.subjectID > 0 &&
+      assignment.approvalRequestStep
+    ) {
+      pending.set(request.id, assignment);
+    }
+  }
+
+  const regularisations = await Promise.all(
+    [...pending.values()].map(async (assignment) => {
+      const request = assignment.approvalRequest;
+      const step = assignment.approvalRequestStep;
+      const detail = await apiRequest<Omit<RegularisationApproval, "approval"> | null>(
+        `/emp-attendance-regularise/${request.subjectID}`,
+        { method: "GET", token },
+      );
+
+      if (!detail || detail.id !== request.subjectID ||
+          (request.subjectEmployeeID != null && detail.manageEmployeeID !== request.subjectEmployeeID)) {
+        return null;
+      }
+
+      return {
+        ...detail,
+        approval: {
+          requestID: request.id,
+          requestStatus: request.status,
+          currentStepNo: request.currentStepNo,
+          workflowName: request.workflowNameSnapshot,
+          assignmentID: assignment.id,
+          assignmentStatus: assignment.status,
+          stepNo: step.stepNo,
+          stepStatus: step.status,
+          canReject: step.canRejectSnapshot,
+          canSendBack: step.canSendBackSnapshot,
+        },
+        canApprove: true,
+      };
+    }),
+  );
+
+  return regularisations.filter((detail) => detail !== null);
 }
 
 export function getMyAssignedWorkflowAssignments(token: string | null) {
@@ -164,13 +213,12 @@ export function decideTeamLeave(
 }
 
 export function decideTeamAdvance(
-  managerId: number,
   id: number,
   status: "Approved" | "Rejected",
   token: string | null,
 ) {
   return apiRequest<TeamAdvanceApproval>(
-    `/salary-advance/team/${managerId}/${id}`,
+    `/salary-advance/${id}`,
     {
       method: "PATCH",
       token,

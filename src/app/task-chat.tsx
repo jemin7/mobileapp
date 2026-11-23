@@ -15,6 +15,7 @@ import {
   StyleSheet,
   View,
 } from "react-native";
+import LoadingSkeleton from "../components/LoadingSkeleton";
 import * as FileSystem from "expo-file-system/legacy";
 import * as IntentLauncher from "expo-intent-launcher";
 import * as Sharing from "expo-sharing";
@@ -626,7 +627,7 @@ export default function TaskChatScreen() {
               onRefresh={() => void handlePullToRefresh()}
               ListEmptyComponent={
                 chatsQuery.isLoading ? (
-                  <ActivityIndicator color={colors.primary} />
+                  <LoadingSkeleton label="Loading task messages" variant="messages" />
                 ) : (
                   <Text style={styles.info}>
                     {chatsQuery.isError

@@ -11,6 +11,6 @@ export function useHolidays() {
     queryFn: () => getHolidays(accessToken),
     enabled: Boolean(user && accessToken),
     staleTime: 5 * 60 * 1000,
-    retry: false,
+    retry: 1,
   });
 }
