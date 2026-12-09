@@ -67,9 +67,10 @@ export function useLocationSyncLifecycle(): void {
     };
   }, []);
 
-  // Preserve offline attendance punch synchronization.
+  // The trusted-time queue uses Android's native boot counter.
   useEffect(() => {
     if (
+      Platform.OS !== "android" ||
       isLoading ||
       requiresPasswordChange ||
       !accessToken ||

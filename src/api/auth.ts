@@ -26,8 +26,32 @@ export type EmployeeUser = {
 
   serviceProviderID?: number | null;
   companyID?: number | null;
+  activeCompanyID?: number;
+  company?: { companyName: string };
   branchesID?: number | null;
 };
+
+export function isCompanyAdmin(user: EmployeeUser | null | undefined): boolean {
+  if (!user) return false;
+  if (user.isCompanyOwner === true) return true;
+  const role = user.role?.trim().toUpperCase().replace(/[\s-]+/g, "_");
+  return role === "COMPANY_ADMIN" || role === "COMPANY_OWNER" || role === "MULTI_COMPANY_ADMIN";
+}
+
+export function isMobileAdminAccount(user: EmployeeUser | null | undefined): boolean {
+  return user?.type?.toLowerCase() === "user" && isCompanyAdmin(user);
+}
+
+export function hasEmployeeMobileAccess(
+  user: EmployeeUser | null | undefined,
+): user is EmployeeUser {
+  if (!user) return false;
+  if (user.type?.toLowerCase() === "employee") return true;
+
+  const employeeId = user.employee?.id;
+  return isMobileAdminAccount(user) &&
+    typeof employeeId === "number" && Number.isSafeInteger(employeeId) && employeeId > 0;
+}
 
 export type MobileTokenResponse = {
   accessToken: string;

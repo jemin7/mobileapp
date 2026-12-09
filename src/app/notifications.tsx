@@ -5,7 +5,7 @@ import { useMemo } from "react";
 import {
   ActivityIndicator,
   Pressable,
-  ScrollView,
+  FlatList,
   StyleSheet,
   View,
 } from "react-native";
@@ -14,11 +14,10 @@ import LoadingSkeleton from "../components/LoadingSkeleton";
 import { AppText as Text } from "../components/InterTypography";
 import { SafeAreaView } from "react-native-safe-area-context";
 
-import type {
-  EmployeeNotification,
-  NotificationFeedScope,
-} from "../api/notifications";
+import type { EmployeeNotification, NotificationFeedScope } from "../api/notifications";
+import CursorListFooter from "../components/CursorListFooter";
 import { useManagerScope } from "../hooks/useManagerScope";
+import { useScreenActive } from "../hooks/useScreenActive";
 import { useNotificationTimeline, type NotificationTimelineItem } from "../hooks/useNotifications";
 import { useTheme } from "../theme/ThemeProvider";
 
@@ -53,24 +52,12 @@ export default function NotificationsScreen() {
 
   const { colors } = useTheme();
 
-  const { hasReportees } = useManagerScope(requestedScope === "all");
-  const includeTeam = requestedScope === "all" && hasReportees;
-  const {
-    notifications: allNotifications,
-    hasMore,
-    hasPartialError,
-    isLoading,
-    isError,
-    error,
-    refetch,
-    isRefetching,
-  } = useNotificationTimeline(
-    requestedScope === "all" ? "personal" : notificationScope,
-    includeTeam,
-  );
+  const isScreenActive = useScreenActive();
+  const { hasReportees, canUseTeamAttendance } = useManagerScope(isScreenActive && requestedScope === "all");
+  const includeTeam = requestedScope === "all" && (hasReportees || canUseTeamAttendance);
+  const page = useNotificationTimeline(notificationScope, includeTeam, isScreenActive);
   const styles = createStyles(colors);
-
-  const hasNotifications = allNotifications.length > 0;
+  const { notifications: allNotifications, isLoading, isError, error, refetch, isRefetching } = page;
 
   const feedError = useMemo(() => {
     if (error instanceof Error && error.message.trim()) return error.message;
@@ -80,89 +67,6 @@ export default function NotificationsScreen() {
   const handleBack = () => {
     if (router.canGoBack()) router.back();
     else router.replace("/(tabs)");
-  };
-
-  const openNotification = (notification: NotificationTimelineItem) => {
-    const sourceScope = notification.sourceScope;
-    const href = notification.href?.trim();
-
-    const messageId =
-      typeof notification.id === "string"
-        ? /^memo-(\d+)$/i.exec(notification.id)?.[1]
-        : undefined;
-
-    const normalizedHref = href?.toLowerCase() ?? "";
-
-    if (
-      sourceScope !== "personal" &&
-      (/\/chat(?:\/|[?#]|$)/.test(normalizedHref) ||
-        /[?&]tab=messaging(?:&|$)/.test(normalizedHref) ||
-        /employee[-_]?memo/.test(normalizedHref))
-    ) {
-      router.push({
-        pathname: "/(tabs)/chat",
-        ...(messageId ? { params: { messageId } } : {}),
-      });
-      return;
-    }
-
-    if (
-      sourceScope !== "personal" &&
-      (/holiday|calendar/.test(normalizedHref) ||
-        notification.kind === "holiday")
-    ) {
-      router.push("/holidays");
-      return;
-    }
-
-    if (
-      sourceScope === "reportees" &&
-      notification.kind === "leave" &&
-      /approval pending|needs your approval/i.test(
-        `${notification.title} ${notification.body}`,
-      )
-    ) {
-      router.push("/approvals");
-      return;
-    }
-
-    if (sourceScope !== "personal" && notification.subjectEmployeeId) {
-      router.push({
-        pathname: "/my-team/employee/[id]",
-        params: { id: String(notification.subjectEmployeeId) },
-      });
-      return;
-    }
-
-    const hrefTarget = href ? getHrefTarget(href, messageId) : null;
-
-    if (hrefTarget) {
-      navigateToTarget(router, hrefTarget);
-      return;
-    }
-
-    switch (notification.kind) {
-      case "leave":
-        router.push("/(tabs)/leave");
-        break;
-      case "reimbursement":
-        router.push("/(tabs)/reimbursement");
-        break;
-      case "payslip":
-        router.push("/(tabs)/payout");
-        break;
-      case "holiday":
-        router.push("/holidays");
-        break;
-      case "birthday":
-        router.push("/(tabs)");
-        break;
-      case "memo":
-      case "general":
-      default:
-        // There is no separate memo/general notification detail route yet.
-        break;
-    }
   };
 
   return (
@@ -198,16 +102,20 @@ export default function NotificationsScreen() {
           </View>
         </View>
 
-        <ScrollView
+        <FlatList
+          data={allNotifications}
+          keyExtractor={(item) => JSON.stringify([item.kind, item.id, item.subjectEmployeeId])}
+          renderItem={({ item, index }) => (
+            <NotificationRow notification={item} colors={colors} isLast={index === allNotifications.length - 1} />
+          )}
           showsVerticalScrollIndicator={false}
           contentContainerStyle={styles.content}
-        >
-          {hasPartialError && (
-            <Pressable onPress={() => void refetch()} accessibilityRole="button">
-              <Text style={styles.stateMessage}>Some notifications couldn&apos;t load. Tap to retry.</Text>
-            </Pressable>
-          )}
-          {isLoading ? (
+          onEndReached={page.isFetchNextPageError ? undefined : page.loadMore}
+          onEndReachedThreshold={0.4}
+          onRefresh={() => void page.refreshFirstPage()}
+          refreshing={isRefetching}
+          ListEmptyComponent={
+            isLoading ? (
             <LoadingSkeleton label="Loading notifications" count={4} />
           ) : isError ? (
             <View style={styles.stateCard}>
@@ -246,7 +154,7 @@ export default function NotificationsScreen() {
                 )}
               </Pressable>
             </View>
-          ) : !hasNotifications ? (
+          ) : (
             <View style={styles.stateCard}>
               <View style={styles.stateIcon}>
                 <Ionicons
@@ -257,69 +165,27 @@ export default function NotificationsScreen() {
               </View>
               <Text style={styles.stateTitle}>You&apos;re all caught up</Text>
               <Text style={styles.stateMessage}>
-                There are no notifications to show right now. New updates will
-                appear here.
+                {page.hasNextPage ? "Load more to see older notifications." : "There are no notifications to show right now."}
               </Text>
             </View>
-          ) : (
-            <>
-              <NotificationSection
-                notifications={allNotifications}
-                onPress={openNotification}
-                colors={colors}
-              />
 
-              {hasMore && (
-                <Text style={styles.moreHint}>
-                  Showing the most recent notifications available.
-                </Text>
-              )}
-            </>
-          )}
-        </ScrollView>
+            )
+          }
+          ListFooterComponent={<CursorListFooter hasMore={page.hasNextPage} loading={page.isFetchingNextPage} failed={page.isFetchNextPageError} onLoadMore={page.loadMore} />}
+        />
       </View>
     </SafeAreaView>
   );
 }
 
-type NotificationSectionProps = {
-  notifications: NotificationTimelineItem[];
-  onPress: (notification: NotificationTimelineItem) => void;
-  colors: NotificationColors;
-};
-
-function NotificationSection({
-  notifications,
-  onPress,
-  colors,
-}: NotificationSectionProps) {
-  const styles = createSectionStyles(colors);
-
-  return (
-    <View style={styles.panel}>
-      {notifications.map((notification, index) => (
-        <NotificationRow
-          key={`${notification.kind}-${notification.id}-${notification.at}-${notification.subjectEmployeeId ?? "self"}-${index}`}
-          notification={notification}
-          onPress={onPress}
-          colors={colors}
-          isLast={index === notifications.length - 1}
-        />
-      ))}
-    </View>
-  );
-}
-
 type NotificationRowProps = {
   notification: NotificationTimelineItem;
-  onPress: (notification: NotificationTimelineItem) => void;
   isLast: boolean;
   colors: NotificationColors;
 };
 
 function NotificationRow({
   notification,
-  onPress,
   isLast,
   colors,
 }: NotificationRowProps) {
@@ -327,16 +193,7 @@ function NotificationRow({
   const visual = getNotificationVisual(notification, colors);
 
   return (
-    <Pressable
-      onPress={() => onPress(notification)}
-      style={({ pressed }) => [
-        styles.row,
-        !isLast && styles.rowBorder,
-        pressed && styles.pressed,
-      ]}
-      accessibilityRole="button"
-      accessibilityLabel={`Open notification: ${notification.title}`}
-    >
+    <View style={[styles.row, !isLast && styles.rowBorder]}>
       <View
         style={[styles.iconContainer, { backgroundColor: visual.background }]}
       >
@@ -356,8 +213,7 @@ function NotificationRow({
           </Text>
         </View>
       </View>
-      <Ionicons name="chevron-forward" size={17} color={colors.textMuted} />
-    </Pressable>
+    </View>
   );
 }
 
@@ -447,116 +303,6 @@ function formatNotificationTime(value: string) {
   if (elapsedDays < 7) return `${elapsedDays} days ago`;
 
   return date.toLocaleDateString(undefined, { month: "short", day: "numeric" });
-}
-
-type NotificationTarget =
-  | {
-      route:
-        | "/holidays"
-        | "/tasks"
-        | "/(tabs)/leave"
-        | "/(tabs)/reimbursement"
-        | "/(tabs)/payout"
-        | "/(tabs)";
-    }
-  | { route: "/(tabs)/chat"; messageId?: string }
-  | { route: "/leave-details" | "/reimbursement-details"; id: string };
-
-function getHrefTarget(
-  href: string,
-  messageId?: string,
-): NotificationTarget | null {
-  const lower = safeDecode(href).toLowerCase();
-  const id = extractRelatedId(href);
-
-  // Open chat notifications in the mobile Chat screen.
-  if (
-    /\/chat(?:\/|[?#]|$)/.test(lower) ||
-    /[?&]tab=messaging(?:&|$)/.test(lower) ||
-    /employee[-_]?memo/.test(lower)
-  ) {
-    return {
-      route: "/(tabs)/chat",
-      ...(messageId ? { messageId } : {}),
-    };
-  }
-
-  if (/holiday|calendar/.test(lower)) return { route: "/holidays" };
-  if (/task|mytasks|my-tasks/.test(lower)) return { route: "/tasks" };
-
-  if (/leave/.test(lower)) {
-    return id ? { route: "/leave-details", id } : { route: "/(tabs)/leave" };
-  }
-
-  if (/reimburse|expense/.test(lower)) {
-    return id
-      ? { route: "/reimbursement-details", id }
-      : { route: "/(tabs)/reimbursement" };
-  }
-
-  if (/payslip|salary|payout|payroll/.test(lower)) {
-    return { route: "/(tabs)/payout" };
-  }
-
-  return null;
-}
-
-function extractRelatedId(href: string): string | null {
-  try {
-    const parsed = new URL(href, "https://mobile.local");
-    for (const key of [
-      "id",
-      "leaveId",
-      "leaveApplicationId",
-      "reimbursementId",
-      "requestId",
-    ]) {
-      const value = parsed.searchParams.get(key);
-      if (value && /^[a-zA-Z0-9_-]+$/.test(value)) return value;
-    }
-  } catch {
-    // Continue with path parsing for non-standard relative href values.
-  }
-
-  try {
-    const parsed = new URL(href, "https://mobile.local");
-    const segments = parsed.pathname.split("/").filter(Boolean);
-    const numericId = [...segments]
-      .reverse()
-      .find((segment) => /^\d+$/.test(segment));
-    if (numericId) return numericId;
-  } catch {
-    // No numeric identifier could be recovered from the path.
-  }
-
-  return null;
-}
-
-function safeDecode(value: string) {
-  try {
-    return decodeURIComponent(value);
-  } catch {
-    return value;
-  }
-}
-
-function navigateToTarget(
-  router: ReturnType<typeof useRouter>,
-  target: NotificationTarget,
-) {
-  if ("messageId" in target && target.messageId) {
-    router.push({
-      pathname: target.route,
-      params: { messageId: target.messageId },
-    });
-  } else if ("id" in target) {
-    router.push({
-      pathname: target.route,
-      params: { id: target.id },
-    });
-  } else {
-    router.push(target.route);
-  }
 }
 
 function createStyles(colors: NotificationColors) {
@@ -733,7 +479,6 @@ function createRowStyles(colors: NotificationColors) {
       marginTop: 7,
     },
     time: { fontSize: 11, color: colors.textMuted },
-    pressed: { opacity: 0.75 },
   });
 }
 

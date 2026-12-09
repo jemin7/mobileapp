@@ -1,15 +1,33 @@
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useInfiniteQuery, useMutation, useQuery, useQueryClient, type InfiniteData } from "@tanstack/react-query";
 
 import { useAuth } from "../auth/AuthProvider";
+import { useScreenActive } from "./useScreenActive";
 
 import {
   getAttendanceHistory,
   getAttendancePunches,
+  getAttendanceSelfcare,
   getTodayAttendance,
   punchAttendance,
+  type AttendanceHistoryItem,
   type AttendancePunchRecord,
   type PunchAttendanceRequest,
 } from "../api/attendance";
+
+export function useAttendanceSelfcare() {
+  const { accessToken, user } = useAuth();
+  const employeeId = user?.employee?.id;
+
+  return useQuery({
+    queryKey: ["attendance", "selfcare", employeeId],
+    queryFn: ({ signal }) => {
+      if (!employeeId || !accessToken) throw new Error("Employee information is unavailable.");
+      return getAttendanceSelfcare(employeeId, accessToken, signal);
+    },
+    enabled: Boolean(employeeId && accessToken),
+    staleTime: 30_000,
+  });
+}
 
 function formatDate(date: Date) {
   const year = date.getFullYear();
@@ -49,24 +67,53 @@ export function useAttendanceToday() {
 /**
  * Attendance history.
  *
- * Without selectedDate: returns the latest 5 days.
- * With selectedDate: returns attendance for that date.
+ * With no dates, returns the latest five days. One date filters to that day.
  */
-export function useAttendanceHistory(selectedDate?: string | null) {
+function shiftHistoryDate(value: string, days: number) {
+  const date = new Date(`${value}T00:00:00Z`);
+  date.setUTCDate(date.getUTCDate() + days);
+  return date.toISOString().slice(0, 10);
+}
+
+export function useAttendanceHistory(
+  fromDate?: string | null,
+  toDate?: string | null,
+) {
   const { accessToken, user } = useAuth();
+  const active = useScreenActive();
   const employeeId = user?.employee?.id ?? user?.id ?? null;
-
   const today = getTodayDate();
-  const from = selectedDate ?? getDateDaysAgo(4);
-  const to = selectedDate ?? today;
+  const from = fromDate ?? toDate ?? getDateDaysAgo(4);
+  const to = toDate ?? fromDate ?? today;
 
-  return useQuery({
-    queryKey: ["attendance", "history", from, to, employeeId],
-    queryFn: () => getAttendanceHistory(from, to, accessToken!),
-    enabled: Boolean(accessToken && employeeId),
-    staleTime: 30 * 1000,
+  const pageStart = (pageEnd: string) => {
+    const windowStart = shiftHistoryDate(pageEnd, -19);
+    return windowStart < from ? from : windowStart;
+  };
+
+  const query = useInfiniteQuery<AttendanceHistoryItem[], Error, InfiniteData<AttendanceHistoryItem[]>, readonly unknown[], string>({
+    queryKey: ["attendance", "history", "pages", from, to, employeeId],
+    initialPageParam: to,
+    getNextPageParam: (_lastPage, _pages, pageEnd) =>
+      pageStart(pageEnd) > from ? shiftHistoryDate(pageStart(pageEnd), -1) : undefined,
+    queryFn: ({ pageParam, signal }) =>
+      getAttendanceHistory(pageStart(pageParam), pageParam, accessToken!, {
+        signal,
+        // Complete overnight shifts at the boundary of adjacent pages.
+        fetchThrough: pageParam < to ? shiftHistoryDate(pageParam, 1) : pageParam,
+      }),
+    enabled: Boolean(active && accessToken && employeeId && from <= to),
+    staleTime: to < today ? 5 * 60_000 : 30_000,
     retry: 1,
   });
+
+  const byDate = new Map<string, AttendanceHistoryItem>();
+  for (const page of query.data?.pages ?? []) {
+    for (const item of page) {
+      if (!byDate.has(item.date)) byDate.set(item.date, item);
+    }
+  }
+  return { ...query, data: [...byDate.values()].sort((a, b) => b.date.localeCompare(a.date)) };
 }
 
 /**
@@ -81,7 +128,7 @@ export function useAttendanceMonth(from: string, to: string) {
     queryKey: ["attendance", "history", from, to, employeeId],
     queryFn: () => getAttendanceHistory(from, to, accessToken!),
     enabled: Boolean(accessToken && employeeId && from && to),
-    staleTime: 30 * 1000,
+    staleTime: to < getTodayDate() ? 5 * 60_000 : 30_000,
     retry: 1,
   });
 }
@@ -96,7 +143,7 @@ export function useAttendancePunches(date: string, enabled = true) {
     queryKey: ["attendance", "punches", date, employeeId],
     queryFn: () => getAttendancePunches(date, accessToken!),
     enabled: Boolean(accessToken && employeeId && date && enabled),
-    staleTime: 30 * 1000,
+    staleTime: date < getTodayDate() ? 5 * 60_000 : 30_000,
     retry: 1,
   });
 }
@@ -126,6 +173,9 @@ export function usePunchAttendance() {
         }),
         queryClient.invalidateQueries({
           queryKey: ["attendance", "history"],
+        }),
+        queryClient.invalidateQueries({
+          queryKey: ["attendance", "punches"],
         }),
       ]).catch((invalidateError: unknown) => {
         console.warn(

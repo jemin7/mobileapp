@@ -4,13 +4,23 @@ import { Ionicons } from "@expo/vector-icons";
 import { useLocalSearchParams, useRouter } from "expo-router";
 import { ActivityIndicator, Alert, Pressable, ScrollView, StyleSheet, View } from "react-native";
 import LoadingSkeleton from "../components/LoadingSkeleton";
+import { ReimbursementReceiptLinks } from "../components/ReimbursementReceiptPreview";
 
 import { AppText as Text } from "../components/InterTypography";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { useDeleteReimbursement, useReimbursement } from "../hooks/useReimbursement";
 import { useTheme } from "../theme/ThemeProvider";
+import EmployeeFeatureGate from "../components/EmployeeFeatureGate";
 
-export default function ReimbursementDetailsScreen() {
+export default function ReimbursementDetailsScreenRoute() {
+  return (
+    <EmployeeFeatureGate feature="reimbursement">
+      <ReimbursementDetailsScreen />
+    </EmployeeFeatureGate>
+  );
+}
+
+function ReimbursementDetailsScreen() {
   const router = useRouter();
   const { colors } = useTheme();
 
@@ -205,6 +215,10 @@ export default function ReimbursementDetailsScreen() {
                 <Text style={styles.description}>
                   {item.description?.trim() || "No description provided."}
                 </Text>
+                <ReimbursementReceiptLinks
+                  attachment={item.attachment}
+                  receiptUrls={item.receiptUrls}
+                />
               </View>
             ))}
           </View>

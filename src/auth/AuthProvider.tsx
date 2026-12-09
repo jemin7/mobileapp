@@ -23,11 +23,14 @@ import {
 import {
   EmployeeUser,
   changeEmployeePassword,
+  hasEmployeeMobileAccess,
+  isMobileAdminAccount,
   login as loginApi,
   logout as logoutApi,
   refreshMobileSession,
 } from "../api/auth";
 import { ApiError, configureMobileAuth } from "../api/client";
+import { beginMobilePushSession, endMobilePushSession } from "../notifications/mobilePushRegistration";
 const ACCESS_TOKEN_KEY = "hrms_access_token";
 const REFRESH_TOKEN_KEY = "hrms_refresh_token";
 const USER_KEY = "hrms_user";
@@ -37,6 +40,7 @@ type AuthContextValue = {
   user: EmployeeUser | null;
   accessToken: string | null;
   isLoading: boolean;
+  isRestoringAccess: boolean;
   isAuthenticated: boolean;
   signIn: (username: string, password: string) => Promise<EmployeeUser>;
   signOut: () => Promise<void>;
@@ -47,6 +51,9 @@ const AuthContext = createContext<AuthContextValue | undefined>(undefined);
 
 function getCacheNamespace(user: EmployeeUser | null): string | null {
   if (!user) return null;
+  if (isMobileAdminAccount(user)) {
+    return `admin_${user.id}_company_${user.activeCompanyID ?? user.companyID}`;
+  }
 
   const employeeId = user.employee?.id ?? 0;
 
@@ -60,6 +67,7 @@ export function AuthProvider({ children }: PropsWithChildren) {
   const [accessToken, setAccessToken] = useState<string | null>(null);
 
   const [isLoading, setIsLoading] = useState(true);
+  const [initialAccessCheckFinished, setInitialAccessCheckFinished] = useState(false);
 
   const cacheNamespace = getCacheNamespace(user);
 
@@ -84,7 +92,9 @@ export function AuthProvider({ children }: PropsWithChildren) {
           const rootKey = query.queryKey[0];
 
           return (
-            (rootKey === "attendance" && query.queryKey[1] === "today") ||
+            (rootKey === "attendance" && (query.queryKey[1] === "today" || query.queryKey[1] === "selfcare")) ||
+            rootKey === "employee-profile" ||
+            rootKey === "mobile-settings" ||
             rootKey === "holidays" ||
             rootKey === "employee-weekly-off" ||
             rootKey === "task-customers" ||
@@ -167,10 +177,10 @@ export function AuthProvider({ children }: PropsWithChildren) {
 
   async function restoreSession() {
     try {
-      const [storedRefreshToken, storedUser, pendingPolicy] = await Promise.all([
+      const [storedRefreshToken, storedUser] = await Promise.all([
         SecureStore.getItemAsync(REFRESH_TOKEN_KEY),
         SecureStore.getItemAsync(USER_KEY),
-        SecureStore.getItemAsync(PENDING_MOBILE_POLICY_SESSION_KEY),
+        SecureStore.deleteItemAsync(PENDING_MOBILE_POLICY_SESSION_KEY).catch(() => undefined),
       ]);
 
       if (!storedRefreshToken || !storedUser) {
@@ -179,13 +189,14 @@ export function AuthProvider({ children }: PropsWithChildren) {
       }
 
       const restoredUser = JSON.parse(storedUser) as EmployeeUser;
-      if (restoredUser.mustChangePassword || pendingPolicy) {
+      if (restoredUser.mustChangePassword) {
         await clearStoredSession();
         void logoutApi(storedRefreshToken).catch(() => undefined);
         return;
       }
 
       cacheNamespaceRef.current = getCacheNamespace(restoredUser);
+      setInitialAccessCheckFinished(false);
       setUser(restoredUser);
 
     } catch (error) {
@@ -242,6 +253,9 @@ export function AuthProvider({ children }: PropsWithChildren) {
         }
       } finally {
         refreshing = false;
+        if (!cancelled && generation === sessionGeneration.current) {
+          setInitialAccessCheckFinished(true);
+        }
       }
     };
 
@@ -274,10 +288,6 @@ export function AuthProvider({ children }: PropsWithChildren) {
       await clearPersistedQueryCache(previousCacheNamespace);
     }
 
-    if (response.user.type.toLowerCase() === "employee") {
-      await SecureStore.setItemAsync(PENDING_MOBILE_POLICY_SESSION_KEY, "true");
-    }
-
     await Promise.all([
       SecureStore.setItemAsync(REFRESH_TOKEN_KEY, response.refreshToken),
       SecureStore.setItemAsync(USER_KEY, JSON.stringify(response.user)),
@@ -287,6 +297,7 @@ export function AuthProvider({ children }: PropsWithChildren) {
     temporaryPasswordRef.current = response.user.mustChangePassword ? password : null;
     cacheNamespaceRef.current = getCacheNamespace(response.user);
 
+    beginMobilePushSession();
     updateAccessToken(response.accessToken);
     setUser(response.user);
 
@@ -323,6 +334,7 @@ export function AuthProvider({ children }: PropsWithChildren) {
     const activeCacheNamespace = cacheNamespaceRef.current;
 
     try {
+      await endMobilePushSession(accessTokenRef.current);
       const refreshToken = await SecureStore.getItemAsync(REFRESH_TOKEN_KEY);
 
       await logoutApi(refreshToken);
@@ -365,12 +377,13 @@ export function AuthProvider({ children }: PropsWithChildren) {
       user,
       accessToken,
       isLoading,
+      isRestoringAccess: Boolean(user && !accessToken && !user.mustChangePassword && !initialAccessCheckFinished),
       isAuthenticated: Boolean(user),
       signIn,
       signOut,
       changeTemporaryPassword,
     }),
-    [user, accessToken, isLoading],
+    [user, accessToken, isLoading, initialAccessCheckFinished],
   );
 
   return (

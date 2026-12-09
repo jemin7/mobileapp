@@ -1,4 +1,5 @@
-import { apiRequest } from "./client";
+import { ApiError, apiRequest } from "./client";
+import { readCursorPage } from "./cursorPage";
 
 export type TeamMember = {
   id: number;
@@ -12,6 +13,7 @@ export type ManagerScopeResponse = {
   reporteeIds: number[];
   directReporteeIds: number[];
   hasReportees: boolean;
+  canUseTeamAttendance?: boolean;
   reportees: TeamMember[];
 };
 
@@ -39,12 +41,45 @@ export type TeamAttendanceMember = {
   isLateArrival?: boolean;
 };
 
+async function fetchTeamCursorPage(
+  path: "team-today-status" | "reportees-today-status",
+  token: string,
+  search: string,
+  cursor: string | null,
+  signal: AbortSignal,
+) {
+  const params = new URLSearchParams({ limit: "10" });
+  if (path === "team-today-status") params.set("scope", "team");
+  if (search) params.set("search", search);
+  if (cursor) params.set("cursor", cursor);
+  return readCursorPage<TeamAttendanceMember>(
+    await apiRequest<unknown>(`/emp-manager-scope/${path}?${params}`, {
+      token,
+      signal,
+      cache: "no-store",
+    }),
+  );
+}
+
+export async function getTeamMemberPage(
+  scope: "team" | "reportees",
+  token: string,
+  search: string,
+  cursor: string | null,
+  signal: AbortSignal,
+) {
+  const path = scope === "reportees" ? "reportees-today-status" : "team-today-status";
+  return fetchTeamCursorPage(path, token, search, cursor, signal);
+}
+
 type DirectReporteesResponse = {
   reportees?: TeamAttendanceMember[];
+  items?: TeamAttendanceMember[];
 };
 
 type NestedTeamResponse = {
   members?: TeamAttendanceMember[];
+  items?: TeamAttendanceMember[];
 };
 
 export function getManagerScope(token: string | null) {
@@ -55,39 +90,22 @@ export function getManagerScope(token: string | null) {
 }
 
 /**
- * Loads all active employees reporting to the manager,
- * including direct and indirect reportees.
+ * Loads all active employees in the caller's My Team scope
+ * (company-wide for Company Admin, assigned departments for Department Head).
  */
 export async function getManagerTeamMembers(
   token: string | null,
 ): Promise<TeamAttendanceMember[]> {
-  const [directResponse, nestedResponse] = await Promise.allSettled([
-    apiRequest<DirectReporteesResponse>(
-      "/emp-manager-scope/reportees-today-status",
-      {
-        method: "GET",
-        token,
-      },
-    ),
-
-    apiRequest<NestedTeamResponse>(
-      "/emp-manager-scope/team-today-status?scope=team",
-      {
-        method: "GET",
-        token,
-      },
-    ),
-  ]);
-
-  if (directResponse.status === "rejected" && nestedResponse.status === "rejected") {
-    throw nestedResponse.reason;
-  }
+  const response = await apiRequest<NestedTeamResponse>(
+    "/emp-manager-scope/team-today-status?scope=team",
+    {
+      method: "GET",
+      token,
+    },
+  );
 
   const membersById = new Map<number, TeamAttendanceMember>();
-  const allMembers = [
-    ...(directResponse.status === "fulfilled" ? directResponse.value.reportees ?? [] : []),
-    ...(nestedResponse.status === "fulfilled" ? nestedResponse.value.members ?? [] : []),
-  ];
+  const allMembers = response.members ?? response.items ?? [];
 
   for (const member of allMembers) {
     if (!Number.isFinite(member.id) || member.id <= 0) {
@@ -153,7 +171,7 @@ export async function getManagerDirectReportees(
     },
   );
 
-  return response.reportees ?? [];
+  return response.reportees ?? response.items ?? [];
 }
 
 export type TeamLeaveApplication = {
@@ -183,13 +201,15 @@ export async function getManagerTeamLeaveApplications(
 export async function getManagerTeamLateArrivals(
   token: string | null,
 ): Promise<number[]> {
-  const response = await apiRequest<{
-    date: string;
-    employeeIds: number[];
-  }>("/dashboard-overview/manager-late-arrivals", {
-    method: "GET",
-    token,
-  });
-
-  return response.employeeIds ?? [];
+  try {
+    const response = await apiRequest<{ date: string; employeeIds: number[] }>(
+      "/dashboard-overview/manager-late-arrivals",
+      { token },
+    );
+    return response.employeeIds ?? [];
+  } catch (error) {
+    // Directory results still render when this optional summary is unavailable.
+    if (error instanceof ApiError && [404, 405].includes(error.status)) return [];
+    throw error;
+  }
 }

@@ -1,85 +1,144 @@
-import Constants from "expo-constants";
+import * as Crypto from "expo-crypto";
 import * as Notifications from "expo-notifications";
-import { AndroidImportance } from "expo-notifications";
-import { Platform } from "react-native";
+import * as SecureStore from "expo-secure-store";
+import { Alert, Linking, Platform } from "react-native";
 
 import { apiRequest } from "../api/client";
 
-type RegistrationResponse = {
-  success: boolean;
-  employeeID: number;
-};
+const INSTALLATION_KEY = "hrms_android_push_installation";
+const REQUEST_TIMEOUT_MS = 5000;
+let didOfferNotificationSettings = false;
+let installationPromise: Promise<string> | undefined;
+let registrationTail = Promise.resolve();
+let registered: { account: string; token: string } | undefined;
+let registrationAllowed = true;
+let generation = 0;
 
-export async function registerMobilePushToken(
-  accessToken: string,
-  signal: AbortSignal,
-): Promise<boolean> {
-  if (Platform.OS !== "android" && Platform.OS !== "ios") {
-    return false;
-  }
+function getInstallationId() {
+  installationPromise ??= (async () => {
+    const existing = await SecureStore.getItemAsync(INSTALLATION_KEY);
+    if (existing) return existing;
+    const id = Crypto.randomUUID();
+    await SecureStore.setItemAsync(INSTALLATION_KEY, id);
+    return id;
+  })().catch((error: unknown) => {
+    installationPromise = undefined;
+    throw error;
+  });
+  return installationPromise;
+}
 
-  if (signal.aborted || !accessToken.trim()) {
-    return false;
+async function pushRequest(
+  path: string,
+  options: { method: "POST" | "DELETE"; token: string; body?: string },
+  signal?: AbortSignal,
+) {
+  const controller = new AbortController();
+  const abort = () => controller.abort();
+  if (signal?.aborted) return;
+  signal?.addEventListener("abort", abort, { once: true });
+  const timeout = setTimeout(abort, REQUEST_TIMEOUT_MS);
+  try {
+    await apiRequest<unknown>(path, { ...options, signal: controller.signal });
+  } finally {
+    clearTimeout(timeout);
+    signal?.removeEventListener("abort", abort);
   }
+}
+
+async function getPermission(allowPrompt: boolean, isCurrent: () => boolean) {
+  let permission = await Notifications.getPermissionsAsync();
+  if (!permission.granted && permission.canAskAgain && allowPrompt) {
+    if (!isCurrent()) return false;
+    const accepted = await new Promise<boolean>((resolve) => {
+      Alert.alert(
+        "HRMS notifications",
+        "Enable notifications to receive HR updates and reminders, including when the app is closed.",
+        [
+          { text: "Not now", style: "cancel", onPress: () => resolve(false) },
+          { text: "Continue", onPress: () => resolve(true) },
+        ],
+        { cancelable: true, onDismiss: () => resolve(false) },
+      );
+    });
+    if (!accepted || !isCurrent()) return false;
+    permission = await Notifications.requestPermissionsAsync();
+  }
+  if (!permission.granted && allowPrompt && !permission.canAskAgain && !didOfferNotificationSettings) {
+    didOfferNotificationSettings = true;
+    Alert.alert("Notifications are off", "Enable notifications in Settings to receive alerts from EN-Time HR.", [
+      { text: "Not now", style: "cancel" },
+      { text: "Open settings", onPress: () => void Linking.openSettings().catch(() => undefined) },
+    ]);
+  }
+  return permission.granted;
+}
+
+export function beginMobilePushSession() {
+  generation += 1;
+  registrationAllowed = true;
+  registered = undefined;
+}
+
+export async function registerMobilePushToken({
+  accessToken, account, signal, allowPrompt = false, refreshedToken,
+}: {
+  accessToken: string;
+  account: string;
+  signal: AbortSignal;
+  allowPrompt?: boolean;
+  refreshedToken?: string;
+}) {
+  if (Platform.OS !== "android" || !registrationAllowed || signal.aborted) return;
+  const currentGeneration = generation;
+  const isCurrent = () => registrationAllowed && !signal.aborted && currentGeneration === generation;
 
   try {
-    // Create the general notification channel on Android.
-    if (Platform.OS === "android") {
+    if (!refreshedToken) {
       await Notifications.setNotificationChannelAsync("default", {
         name: "General notifications",
-        importance: AndroidImportance.MAX,
-        vibrationPattern: [0, 250, 250, 250],
-        lightColor: "#2563EB",
+        importance: Notifications.AndroidImportance.HIGH,
       });
     }
+    if (!isCurrent() || !(await getPermission(allowPrompt, isCurrent)) || !isCurrent()) return;
 
-    // Check notification permission before obtaining a push token.
-    let permissionStatus = (await Notifications.getPermissionsAsync()).status;
+    const nativeToken = refreshedToken ?? (await Notifications.getDevicePushTokenAsync()).data;
+    if (!isCurrent() || typeof nativeToken !== "string" || !nativeToken.trim()) return;
+    const installationId = await getInstallationId();
 
-    if (signal.aborted) return false;
+    const operation = registrationTail.then(async () => {
+      if (!isCurrent() || (registered?.account === account && registered.token === nativeToken)) return;
 
-    if (permissionStatus !== "granted") {
-      permissionStatus = (await Notifications.requestPermissionsAsync()).status;
-    }
-
-    if (permissionStatus !== "granted") {
-      console.warn("Mobile push registration skipped: notification permission denied.");
-      return false;
-    }
-
-    if (signal.aborted) return false;
-
-    const projectId = Constants.expoConfig?.extra?.eas?.projectId ?? Constants.easConfig?.projectId;
-
-    if (!projectId) {
-      console.warn("Mobile push registration failed: EAS project ID is missing.");
-      return false;
-    }
-
-    const expoPushToken = (
-      await Notifications.getExpoPushTokenAsync({
-        projectId,
-      })
-    ).data;
-
-    if (signal.aborted) return false;
-
-    await apiRequest<RegistrationResponse>("/push-notifications/mobile/register", {
-      method: "POST",
-      token: accessToken,
-      signal,
-      body: JSON.stringify({
-        expoPushToken,
-        platform: Platform.OS,
-      }),
+      await pushRequest("/push-notifications/mobile/register", {
+        method: "POST",
+        token: accessToken,
+        body: JSON.stringify({ installationId, fcmToken: nativeToken, platform: "android" }),
+      }, signal);
+      if (isCurrent()) registered = { account, token: nativeToken };
     });
+    registrationTail = operation.catch(() => undefined);
+    await operation;
+  } catch {
+    if (isCurrent()) console.warn("Android push registration failed.");
+  }
+}
 
-    return true;
-  } catch (error) {
-    // Push registration failure must not prevent normal app usage.
-    if (!signal.aborted) {
-      console.warn("Mobile push token registration failed:", error);
-    }
-    return false;
+export async function endMobilePushSession(accessToken: string | null) {
+  generation += 1;
+  registrationAllowed = false;
+  registered = undefined;
+  if (Platform.OS !== "android" || !accessToken) return;
+
+  try {
+    await registrationTail;
+    const installationId = await SecureStore.getItemAsync(INSTALLATION_KEY);
+    if (!installationId) return;
+
+    await pushRequest(`/push-notifications/mobile/devices/${encodeURIComponent(installationId)}`, {
+      method: "DELETE",
+      token: accessToken,
+    });
+  } catch {
+    console.warn("Android push deregistration failed.");
   }
 }

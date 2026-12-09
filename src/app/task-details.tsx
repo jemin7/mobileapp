@@ -1,11 +1,12 @@
-
 import { Ionicons } from "@expo/vector-icons";
 import { useLocalSearchParams, useRouter } from "expo-router";
 import { Pressable, ScrollView, StyleSheet, View } from "react-native";
-import { AppText as Text } from "../components/InterTypography";
 import { SafeAreaView } from "react-native-safe-area-context";
 
-import { type TaskProject } from "../api/tasks";
+import type { TaskProject } from "../api/tasks";
+import { AppText as Text } from "../components/InterTypography";
+import TaskSiteVisitCard from "../components/TaskSiteVisitCard";
+import { isSiteVisitTaskType } from "../api/tasks";
 import { useTheme } from "../theme/ThemeProvider";
 
 function parseTask(value?: string): TaskProject | null {
@@ -25,11 +26,10 @@ function parseTask(value?: string): TaskProject | null {
 }
 
 function formatDate(value?: string | null) {
-  if (!value) return "Not set";
+  if (!value) return undefined;
 
   const date = new Date(value);
-
-  if (Number.isNaN(date.getTime())) return "Not set";
+  if (Number.isNaN(date.getTime())) return undefined;
 
   return date.toLocaleString(undefined, {
     day: "numeric",
@@ -49,15 +49,34 @@ export default function TaskDetailsScreen() {
   const styles = createStyles(colors);
 
   const handleBack = () => {
-    if (router.canGoBack()) {
-      router.back();
-    } else {
-      router.replace("/tasks");
-    }
+    if (router.canGoBack()) router.back();
+    else router.replace("/tasks");
   };
 
+  const creator = task?.createdByEmployee;
+  const employeeName = [creator?.employeeFirstName, creator?.employeeLastName]
+    .map((part) => part?.trim())
+    .filter(Boolean)
+    .join(" ");
+  const createdBy = employeeName || task?.createdByName?.trim() || creator?.employeeID;
+  const siteName = task?.site?.branchName?.trim() || task?.siteName?.trim();
+  const siteAddress = task?.site?.address?.trim() || task?.siteAddress?.trim();
+  const contacts = (task?.contacts ?? []).map((contact) =>
+    [contact.contactName, contact.designation, contact.contactNumber, contact.contactEmail]
+      .map((part) => part?.trim())
+      .filter(Boolean)
+      .join("\n"),
+  ).filter(Boolean).join("\n\n");
+  const tags = [...new Set((task?.projectTags ?? [])
+    .flatMap(({ tag }) => tag?.name?.trim() || []))];
+  const customer = task?.customer?.customerName?.trim() || task?.customerName?.trim();
+  const status = task?.status?.trim();
+  const priority = task?.priority?.trim();
+  const dueDate = formatDate(task?.dueAt ?? task?.dueDateTime ?? task?.dueDate);
+  const description = task?.description?.trim();
+
   return (
-    <SafeAreaView style={styles.safeArea} edges={["top", "left", "right"]}>
+    <SafeAreaView style={styles.safeArea} edges={["top", "left", "right", "bottom"]}>
       <View style={styles.header}>
         <Pressable
           onPress={handleBack}
@@ -67,131 +86,113 @@ export default function TaskDetailsScreen() {
         >
           <Ionicons name="arrow-back" size={21} color={colors.textPrimary} />
         </Pressable>
-
-        <View style={styles.headerCopy}>
-          <Text style={styles.headerEyebrow}>WORKSPACE</Text>
-          <Text style={styles.headerTitle}>Task Details</Text>
-        </View>
+        <Text accessibilityRole="header" style={styles.headerTitle}>Task Details</Text>
       </View>
 
       {!task ? (
         <View style={styles.emptyState}>
-          <Ionicons
-            name="alert-circle-outline"
-            size={42}
-            color={colors.textMuted}
-          />
+          <Ionicons name="alert-circle-outline" size={42} color={colors.textMuted} />
           <Text style={styles.emptyTitle}>Task unavailable</Text>
-          <Text style={styles.description}>
-            The task details could not be loaded. Return to My Tasks and select
-            a task again.
-          </Text>
-          <Pressable onPress={handleBack} style={styles.primaryButton}>
+          <Text style={styles.detailValue}>Return to My Tasks and select a task again.</Text>
+          <Pressable onPress={handleBack} style={styles.primaryButton} accessibilityRole="button">
             <Text style={styles.primaryButtonText}>Back to My Tasks</Text>
           </Pressable>
         </View>
       ) : (
-        <ScrollView
-          contentContainerStyle={styles.content}
-          showsVerticalScrollIndicator={false}
-        >
-          <View style={styles.card}>
-            <Text style={styles.eyebrow}>
-              {task.taskCode || `TASK #${task.id}`}
-            </Text>
-
-            <Text style={styles.taskTitle}>
+        <ScrollView contentContainerStyle={styles.content}>
+          <View style={styles.summaryCard}>
+            <Text accessibilityRole="header" style={styles.taskTitle}>
               {task.taskName?.trim() || `Task #${task.id}`}
             </Text>
-
-            <View style={styles.badgeRow}>
-              <View style={styles.badge}>
-                <Text style={styles.badgeText}>
-                  {task.status || "Unknown status"}
-                </Text>
+            <Text style={styles.taskCode}>Task ID · {task.taskCode || task.id}</Text>
+            {(status || priority) ? (
+              <View style={styles.chipRow}>
+                {status ? <Text style={styles.statusChip}>{status}</Text> : null}
+                {priority ? (
+                  <View style={styles.priorityChip}>
+                    <Ionicons name="flag-outline" size={14} color={colors.textSecondary} />
+                    <Text style={styles.chipLabel}>{priority} priority</Text>
+                  </View>
+                ) : null}
               </View>
-
-              {task.priority ? (
-                <View style={styles.badge}>
-                  <Ionicons
-                    name="flag-outline"
-                    size={14}
-                    color={colors.primary}
-                  />
-                  <Text style={styles.badgeText}>{task.priority}</Text>
+            ) : null}
+            {dueDate ? (
+              <View style={styles.dueRow}>
+                <Ionicons name="calendar-outline" size={19} color={colors.primary} />
+                <View style={styles.detailRow}>
+                  <Text style={styles.detailLabel}>Due date</Text>
+                  <Text style={styles.detailValue}>{dueDate}</Text>
                 </View>
-              ) : null}
+              </View>
+            ) : null}
+          </View>
+
+          <DetailGroup title="Site details" rows={[
+            ["Customer", customer],
+            ["Site name", siteName],
+            ["Site address", siteAddress],
+            ["Customer contacts", contacts],
+          ]} styles={styles} />
+
+          {isSiteVisitTaskType(task.taskType) && Number.isSafeInteger(Number(task.id)) && Number(task.id) > 0 ? (
+            <TaskSiteVisitCard key={task.id} taskId={Number(task.id)} />
+          ) : null}
+
+          {tags.length ? (
+            <View style={styles.card}>
+              <Text accessibilityRole="header" style={styles.sectionTitle}>Tags</Text>
+              <View style={styles.chipRow}>
+                {tags.map((tag) => <Text key={tag} style={styles.tagChip}>{tag}</Text>)}
+              </View>
             </View>
+          ) : null}
 
-            <View style={styles.divider} />
+          {description ? (
+            <View style={styles.card}>
+              <Text accessibilityRole="header" style={styles.sectionTitle}>Description</Text>
+              <Text selectable style={styles.detailValue}>{description}</Text>
+            </View>
+          ) : null}
 
-            <Text style={styles.sectionTitle}>Description</Text>
-            <Text style={styles.description}>
-              {task.description?.trim() || "No description provided."}
-            </Text>
-          </View>
-
-          <View style={styles.card}>
-            <Text style={styles.sectionTitle}>Task information</Text>
-
-            <DetailRow
-              label="Task ID"
-              value={String(task.id)}
-              styles={styles}
-            />
-            <DetailRow
-              label="Task code"
-              value={task.taskCode || "Not set"}
-              styles={styles}
-            />
-            <DetailRow
-              label="Due date"
-              value={formatDate(task.dueAt ?? task.dueDate)}
-              styles={styles}
-            />
-            <DetailRow
-              label="Created"
-              value={formatDate(task.createdAt)}
-              styles={styles}
-            />
-            <DetailRow
-              label="Last updated"
-              value={formatDate(task.updatedAt)}
-              styles={styles}
-              last
-            />
-          </View>
+          <DetailGroup title="Activity" rows={[
+            ["Created by", createdBy],
+            ["Created at", formatDate(task.createdAt)],
+            ["Last updated at", formatDate(task.updatedAt)],
+          ]} styles={styles} />
         </ScrollView>
       )}
     </SafeAreaView>
   );
 }
 
-function DetailRow({
-  label,
-  value,
+function DetailGroup({
+  title,
+  rows,
   styles,
-  last = false,
 }: {
-  label: string;
-  value: string;
+  title: string;
+  rows: [label: string, value: string | null | undefined][];
   styles: ReturnType<typeof createStyles>;
-  last?: boolean;
 }) {
+  const visibleRows = rows.filter(([, value]) => Boolean(value));
+  if (!visibleRows.length) return null;
+
   return (
-    <View style={[styles.detailRow, last && styles.lastDetailRow]}>
-      <Text style={styles.detailLabel}>{label}</Text>
-      <Text style={styles.detailValue}>{value}</Text>
+    <View style={styles.card}>
+      <Text accessibilityRole="header" style={styles.sectionTitle}>{title}</Text>
+      {visibleRows.map(([label, value]) => (
+        <View key={label} style={styles.detailRow}>
+          <Text style={styles.detailLabel}>{label}</Text>
+          <Text selectable style={styles.detailValue}>{value}</Text>
+        </View>
+      ))}
     </View>
   );
 }
 
 function createStyles(colors: ReturnType<typeof useTheme>["colors"]) {
   return StyleSheet.create({
-    safeArea: {
-      flex: 1,
-      backgroundColor: colors.background,
-    },
+    safeArea: { flex: 1, backgroundColor: colors.background },
     header: {
       minHeight: 68,
       flexDirection: "row",
@@ -201,8 +202,8 @@ function createStyles(colors: ReturnType<typeof useTheme>["colors"]) {
       paddingVertical: 10,
     },
     backButton: {
-      width: 42,
-      height: 42,
+      width: 44,
+      height: 44,
       alignItems: "center",
       justifyContent: "center",
       borderRadius: 14,
@@ -210,183 +211,69 @@ function createStyles(colors: ReturnType<typeof useTheme>["colors"]) {
       borderWidth: 1,
       borderColor: colors.border,
     },
-    headerCopy: {
-      flex: 1,
-    },
-    headerEyebrow: {
-      fontSize: 10,
-      fontWeight: "800",
-      letterSpacing: 1.2,
-      color: colors.textMuted,
-    },
-    headerTitle: {
-      marginTop: 3,
-      fontSize: 21,
-      fontWeight: "800",
-      color: colors.textPrimary,
-    },
-    content: {
-      padding: 16,
-      paddingBottom: 32,
-      gap: 14,
-    },
+    headerTitle: { fontSize: 21, fontWeight: "800", color: colors.textPrimary },
+    content: { paddingHorizontal: 16, paddingBottom: 24, gap: 12 },
     card: {
+      padding: 16,
+      gap: 12,
+      borderRadius: 18,
+      backgroundColor: colors.surface,
+      borderWidth: 1,
+      borderColor: colors.border,
+    },
+    summaryCard: {
       padding: 18,
+      gap: 10,
       borderRadius: 20,
       backgroundColor: colors.surface,
       borderWidth: 1,
       borderColor: colors.border,
     },
-    eyebrow: {
-      fontSize: 11,
-      fontWeight: "800",
-      letterSpacing: 0.7,
+    taskTitle: { fontSize: 25, lineHeight: 32, fontWeight: "800", color: colors.textPrimary },
+    taskCode: { fontSize: 12, color: colors.textSecondary, fontWeight: "600" },
+    chipRow: { flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 8 },
+    statusChip: {
+      paddingHorizontal: 11,
+      paddingVertical: 6,
+      borderRadius: 14,
+      backgroundColor: colors.primaryLight,
       color: colors.primary,
+      fontSize: 12,
+      fontWeight: "700",
     },
-    taskTitle: {
-      marginTop: 8,
-      fontSize: 23,
-      lineHeight: 30,
-      fontWeight: "800",
-      color: colors.textPrimary,
-    },
-    badgeRow: {
-      flexDirection: "row",
-      flexWrap: "wrap",
-      alignItems: "center",
-      gap: 8,
-      marginTop: 15,
-    },
-    badge: {
+    priorityChip: {
       flexDirection: "row",
       alignItems: "center",
       gap: 5,
       paddingHorizontal: 10,
-      paddingVertical: 7,
-      borderRadius: 10,
-      backgroundColor: colors.primaryLight,
-    },
-    badgeText: {
-      fontSize: 11,
-      fontWeight: "700",
-      color: colors.primary,
-    },
-    divider: {
-      height: 1,
-      backgroundColor: colors.border,
-      marginVertical: 18,
-    },
-    sectionTitle: {
-      marginBottom: 10,
-      fontSize: 15,
-      fontWeight: "800",
-      color: colors.textPrimary,
-    },
-    description: {
-      fontSize: 14,
-      lineHeight: 21,
-      color: colors.textSecondary,
-    },
-
-    messageRow: {
-      flexDirection: "row",
-      justifyContent: "flex-start",
-    },
-    myMessageRow: {
-      justifyContent: "flex-end",
-    },
-    messageBubble: {
-      maxWidth: "88%",
-      padding: 11,
+      paddingVertical: 6,
       borderRadius: 14,
-      gap: 5,
-    },
-    myMessageBubble: {
-      backgroundColor: colors.primaryLight,
-    },
-    otherMessageBubble: {
       backgroundColor: colors.surfaceSecondary,
     },
-    messageSender: {
-      fontSize: 11,
-      fontWeight: "800",
-      color: colors.primary,
-    },
-    messageText: {
-      fontSize: 13,
-      lineHeight: 19,
+    chipLabel: { fontSize: 12, fontWeight: "700", color: colors.textSecondary },
+    tagChip: {
+      paddingHorizontal: 10,
+      paddingVertical: 6,
+      borderRadius: 14,
+      backgroundColor: colors.surfaceSecondary,
       color: colors.textPrimary,
+      fontSize: 13,
     },
-    messageTime: {
-      fontSize: 10,
-      color: colors.textMuted,
-      textAlign: "right",
-    },
-    chatInfo: {
-      fontSize: 12,
-      color: colors.textSecondary,
-      paddingVertical: 8,
-    },
-    chatComposer: {
+    dueRow: {
       flexDirection: "row",
-      alignItems: "flex-end",
-      gap: 8,
+      alignItems: "center",
+      gap: 10,
+      marginTop: 4,
       paddingTop: 12,
-      borderTopWidth: 1,
+      borderTopWidth: StyleSheet.hairlineWidth,
       borderTopColor: colors.border,
     },
-    chatInput: {
-      flex: 1,
-      minHeight: 44,
-      maxHeight: 100,
-      backgroundColor: colors.surfaceSecondary,
-      borderRadius: 13,
-      paddingHorizontal: 12,
-      paddingVertical: 10,
-      color: colors.textPrimary,
-      fontSize: 13,
-    },
-    chatSendButton: {
-      width: 44,
-      height: 44,
-      borderRadius: 14,
-      alignItems: "center",
-      justifyContent: "center",
-      backgroundColor: colors.primary,
-    },
-
-    detailRow: {
-      paddingVertical: 13,
-      borderBottomWidth: 1,
-      borderBottomColor: colors.border,
-      gap: 5,
-    },
-    lastDetailRow: {
-      borderBottomWidth: 0,
-      paddingBottom: 0,
-    },
-    detailLabel: {
-      fontSize: 12,
-      color: colors.textMuted,
-    },
-    detailValue: {
-      fontSize: 14,
-      fontWeight: "600",
-      color: colors.textPrimary,
-    },
-    emptyState: {
-      flex: 1,
-      alignItems: "center",
-      justifyContent: "center",
-      paddingHorizontal: 28,
-    },
-    emptyTitle: {
-      marginTop: 14,
-      marginBottom: 8,
-      fontSize: 19,
-      fontWeight: "800",
-      color: colors.textPrimary,
-    },
+    sectionTitle: { fontSize: 16, fontWeight: "800", color: colors.textPrimary },
+    detailRow: { gap: 3 },
+    detailLabel: { fontSize: 12, fontWeight: "600", color: colors.textSecondary },
+    detailValue: { fontSize: 14, lineHeight: 21, color: colors.textPrimary },
+    emptyState: { flex: 1, alignItems: "center", justifyContent: "center", paddingHorizontal: 28 },
+    emptyTitle: { marginTop: 14, marginBottom: 8, fontSize: 19, fontWeight: "800", color: colors.textPrimary },
     primaryButton: {
       marginTop: 20,
       paddingHorizontal: 18,
@@ -394,10 +281,6 @@ function createStyles(colors: ReturnType<typeof useTheme>["colors"]) {
       borderRadius: 13,
       backgroundColor: colors.primary,
     },
-    primaryButtonText: {
-      fontSize: 13,
-      fontWeight: "800",
-      color: colors.white,
-    },
+    primaryButtonText: { fontSize: 13, fontWeight: "800", color: colors.white },
   });
 }

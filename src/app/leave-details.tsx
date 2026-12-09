@@ -8,6 +8,7 @@ import { SafeAreaView } from "react-native-safe-area-context";
 
 import { useLocalSearchParams, useRouter } from "expo-router";
 
+import { formatLeaveType } from "../api/leave";
 import { useLeaveRequest, useRevokeLeaveRequest } from "../hooks/useLeave";
 
 import { useTheme } from "../theme/ThemeProvider";
@@ -257,7 +258,10 @@ export default function LeaveDetailsScreen() {
         </View>
 
         <View style={styles.mainCard}>
-          <Text style={styles.leaveType}>{leave.appliedLeaveType}</Text>
+          <Text style={styles.leaveType}>{formatLeaveType(leave.appliedLeaveType || "Leave")}</Text>
+          {leave.subject?.trim() ? (
+            <Text style={styles.subject}>{leave.subject.trim()}</Text>
+          ) : null}
 
           <Text style={styles.dateRange}>
             {formatDate(leave.fromDate)} — {formatDate(leave.toDate)}
@@ -432,6 +436,13 @@ function createStyles(colors: any) {
 
       fontWeight: "700",
 
+      marginBottom: 8,
+    },
+
+    subject: {
+      color: colors.textPrimary,
+      fontSize: 16,
+      fontWeight: "600",
       marginBottom: 8,
     },
 

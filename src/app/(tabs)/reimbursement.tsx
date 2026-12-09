@@ -1,10 +1,13 @@
 
 import { useState } from "react";
 import { Ionicons } from "@expo/vector-icons";
+import CursorListFooter from "../../components/CursorListFooter";
+import { useStatusSwipe } from "../../hooks/useStatusSwipe";
 import { useRouter } from "expo-router";
 import {
   ActivityIndicator,
   Pressable,
+  RefreshControl,
   ScrollView,
   StyleSheet,
   View,
@@ -16,6 +19,7 @@ import { SafeAreaView } from "react-native-safe-area-context";
 
 import { useReimbursements } from "../../hooks/useReimbursement";
 import { useTheme } from "../../theme/ThemeProvider";
+import EmployeeFeatureGate from "../../components/EmployeeFeatureGate";
 
 type ReimbursementColors = {
   background: string;
@@ -36,13 +40,23 @@ type ReimbursementColors = {
   white: string;
 };
 
-type ReimbursementFilter = "Pending" | "Approved" | "Settled" | "Rejected";
+const REIMBURSEMENT_FILTERS = ["Pending", "Approved", "Settled", "Rejected"] as const;
+type ReimbursementFilter = (typeof REIMBURSEMENT_FILTERS)[number];
 
-export default function ReimbursementScreen() {
+export default function ReimbursementScreenRoute() {
+  return (
+    <EmployeeFeatureGate feature="reimbursement">
+      <ReimbursementScreen />
+    </EmployeeFeatureGate>
+  );
+}
+
+function ReimbursementScreen() {
   const router = useRouter();
   const { colors } = useTheme();
   const [selectedFilter, setSelectedFilter] =
     useState<ReimbursementFilter>("Pending");
+  const [isPullRefreshing, setIsPullRefreshing] = useState(false);
   const styles = createStyles(colors);
 
   const handleBack = () => {
@@ -60,7 +74,25 @@ export default function ReimbursementScreen() {
     error,
     refetch,
     isFetching,
+    hasNextPage,
+    isFetchingNextPage,
+    isFetchNextPageError,
+    loadMore,
+    onListScroll,
+    refreshFirstPage,
+    isEnabled,
   } = useReimbursements();
+
+  const handlePullRefresh = async () => {
+    if (!isEnabled) return;
+
+    setIsPullRefreshing(true);
+    try {
+      await refreshFirstPage();
+    } finally {
+      setIsPullRefreshing(false);
+    }
+  };
 
   const reimbursementStatusCounts = {
     Pending: reimbursements.filter((item) => item.status === "Pending").length,
@@ -73,6 +105,7 @@ export default function ReimbursementScreen() {
       .length,
   };
 
+  const statusSwipe = useStatusSwipe(REIMBURSEMENT_FILTERS, selectedFilter, setSelectedFilter, reimbursements.length > 0);
   const filteredReimbursements = reimbursements.filter((item) => {
     switch (selectedFilter) {
       case "Pending":
@@ -94,10 +127,20 @@ export default function ReimbursementScreen() {
 
   return (
     <SafeAreaView style={styles.safeArea} edges={["top", "left", "right"]}>
-      <View style={styles.container}>
+      <View style={styles.container} {...statusSwipe}>
         <ScrollView
           showsVerticalScrollIndicator={false}
           contentContainerStyle={styles.content}
+          onScroll={onListScroll}
+          scrollEventThrottle={32}
+          refreshControl={
+            <RefreshControl
+              refreshing={isPullRefreshing}
+              onRefresh={() => void handlePullRefresh()}
+              tintColor={colors.primary}
+              colors={[colors.primary]}
+            />
+          }
         >
           <View style={styles.header}>
             <Pressable
@@ -139,7 +182,7 @@ export default function ReimbursementScreen() {
                 </Text>
               )}
             </View>
-            {isFetching && !isLoading ? (
+            {isFetching && !isLoading && !isPullRefreshing ? (
               <ActivityIndicator size="small" color={colors.primary} />
             ) : null}
           </View>
@@ -172,7 +215,7 @@ export default function ReimbursementScreen() {
           ) : (
             <>
               <View style={styles.filterRow}>
-                {(["Pending", "Approved", "Settled", "Rejected"] as const).map(
+                {REIMBURSEMENT_FILTERS.map(
                   (filter) => {
                     const active = selectedFilter === filter;
                     const count = reimbursementStatusCounts[filter];
@@ -235,10 +278,7 @@ export default function ReimbursementScreen() {
                     return (
                       <Pressable
                         key={reimbursement.id}
-                        style={({ pressed }) => [
-                          styles.card,
-                          pressed && styles.cardPressed,
-                        ]}
+                        style={({ pressed }) => [styles.card, pressed && styles.cardPressed]}
                         onPress={() =>
                           router.push({
                             pathname: "/reimbursement-details",
@@ -309,6 +349,7 @@ export default function ReimbursementScreen() {
               )}
             </>
           )}
+          <CursorListFooter hasMore={hasNextPage} loading={isFetchingNextPage} failed={isFetchNextPageError} onLoadMore={loadMore} />
         </ScrollView>
 
         <Pressable
@@ -544,7 +585,8 @@ function createStyles(colors: ReimbursementColors) {
       minWidth: 15,
       height: 15,
       paddingHorizontal: 2,
-      borderRadius: 8,
+      borderRadius: 999,
+      overflow: "hidden",
       alignItems: "center",
       justifyContent: "center",
       backgroundColor: colors.surfaceSecondary,

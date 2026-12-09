@@ -1,5 +1,5 @@
 import { Ionicons } from "@expo/vector-icons";
-import { useRouter, usePathname } from "expo-router";
+import { useRouter, usePathname, type Href } from "expo-router";
 import { useEffect, useRef, useState } from "react";
 import {
   Animated,
@@ -14,8 +14,17 @@ import {
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { AppText as Text } from "./InterTypography";
+import { isCompanyAdmin } from "../api/auth";
+import { useAuth } from "../auth/AuthProvider";
+import { useEmployeeModuleAccess, useManagerScope } from "../hooks/useManagerScope";
+import { useCompanySubscription } from "../hooks/useCompanySubscription";
+import { useAttendanceSelfcare } from "../hooks/useAttendance";
 import { useTheme } from "../theme/ThemeProvider";
 type DrawerRoute =
+  | "/profile"
+  | "/privacy-and-user-policy"
+  | "/request-account-data-deletion"
+  | "/notice"
   | "/(tabs)/tasks"
   | "/notifications"
   | "/(tabs)/loan"
@@ -43,7 +52,6 @@ type Props = {
   userName: string;
   initials: string;
   photoUri?: string | null;
-  showManagement: boolean;
   onNavigate: () => void;
 };
 
@@ -51,6 +59,12 @@ const MAIN_GROUPS: DrawerGroup[] = [
   {
     title: "WORK",
     items: [
+      {
+        label: "Notice",
+        description: "Read company notices",
+        icon: "megaphone-outline",
+        href: "/notice",
+      },
       {
         label: "Tasks",
         description: "View your assigned tasks",
@@ -102,32 +116,69 @@ const MANAGEMENT_GROUP: DrawerGroup = {
   ],
 };
 
+const POLICY_GROUP: DrawerGroup = {
+  title: "POLICIES",
+  items: [
+    {
+      label: "Privacy and User Policy",
+      description: "Review privacy policy, terms, and support",
+      icon: "shield-checkmark-outline",
+      href: "/privacy-and-user-policy",
+    },
+    {
+      label: "Request Account & Data Deletion",
+      description: "Request deletion of your account and data",
+      icon: "trash-outline",
+      href: "/request-account-data-deletion",
+    },
+  ],
+};
+
 export default function HomeNavigationDrawer({
   userName,
   initials,
   photoUri,
-  showManagement,
   onNavigate,
 }: Props) {
   const router = useRouter();
   const pathname = usePathname();
   const { colors } = useTheme();
+  const { user, signOut } = useAuth();
   const insets = useSafeAreaInsets();
   const { width } = useWindowDimensions();
 
   const drawerWidth = Math.min(width * 0.84, 320);
   const [visible, setVisible] = useState(false);
+  const [photoError, setPhotoError] = useState(false);
   const slideX = useRef(new Animated.Value(-320)).current;
+
+  useEffect(() => {
+    setPhotoError(false);
+  }, [photoUri]);
 
   const styles = createStyles(colors);
 
-  // const groups = hasReportees
-  //   ? [...MAIN_GROUPS, MANAGEMENT_GROUP]
-  //   : MAIN_GROUPS;
-
-  const groups = showManagement
-    ? [...MAIN_GROUPS, MANAGEMENT_GROUP]
-    : MAIN_GROUPS;
+  const { allowsRoute } = useCompanySubscription();
+  const { hasReportees } = useManagerScope(allowsRoute("approvals"));
+  const { isCompanyOwner } = useEmployeeModuleAccess(allowsRoute("approvals"));
+  const canAccessApprovals = hasReportees || isCompanyOwner || isCompanyAdmin(user);
+  const { data: selfcare } = useAttendanceSelfcare();
+  const managementItems = MANAGEMENT_GROUP.items.filter((item) =>
+    item.href === "/approvals" ? canAccessApprovals : hasReportees,
+  );
+  const candidateGroups = managementItems.length > 0
+    ? [...MAIN_GROUPS, { ...MANAGEMENT_GROUP, items: managementItems }, POLICY_GROUP]
+    : [...MAIN_GROUPS, POLICY_GROUP];
+  const groups = candidateGroups.map((group) => ({
+    ...group,
+    items: group.items.filter((item) =>
+      (allowsRoute(item.href) ||
+        item.href === "/privacy-and-user-policy" ||
+        item.href === "/request-account-data-deletion") &&
+      (item.href !== "/(tabs)/reimbursement" || selfcare?.pwaShowReimbursement !== false) &&
+      (item.href !== "/(tabs)/loan" || selfcare?.pwaShowLoanAdvances !== false),
+    ),
+  })).filter((group) => group.items.length > 0);
   useEffect(() => {
     if (!visible) return;
 
@@ -162,7 +213,7 @@ export default function HomeNavigationDrawer({
 
   const openDestination = (href: DrawerRoute) => {
     onNavigate();
-    closeDrawer(() => router.push(href));
+    closeDrawer(() => router.push(href as Href));
   };
 
   return (
@@ -223,26 +274,40 @@ export default function HomeNavigationDrawer({
                 />
               </Pressable>
             </View>
-            <View style={styles.profileHeader}>
-              <View style={styles.profileAvatar}>
-                {photoUri ? (
-                  <Image
-                    source={{ uri: photoUri }}
-                    style={styles.profileImage}
-                    resizeMode="cover"
-                  />
-                ) : (
-                  <Text style={styles.profileInitials}>{initials}</Text>
-                )}
-              </View>
+            {(allowsRoute("/profile") || isCompanyAdmin(user)) && (
+              <Pressable
+                onPress={() => openDestination("/profile")}
+                style={({ pressed }) => [styles.profileHeader, pressed && styles.pressed]}
+                accessibilityRole="button"
+                accessibilityLabel="View profile"
+              >
+                <View style={styles.profileAvatar}>
+                  {photoUri && !photoError ? (
+                    <Image
+                      source={{ uri: photoUri }}
+                      style={styles.profileImage}
+                      resizeMode="cover"
+                      onError={() => setPhotoError(true)}
+                    />
+                  ) : (
+                    <Text style={styles.profileInitials}>{initials}</Text>
+                  )}
+                </View>
 
-              <View style={styles.profileInfo}>
-                <Text style={styles.profileName} numberOfLines={1}>
-                  {userName}
-                </Text>
-                <Text style={styles.profileSubtitle}>Employee workspace</Text>
-              </View>
-            </View>
+                <View style={styles.profileInfo}>
+                  <Text style={styles.profileName} numberOfLines={1}>
+                    {userName}
+                  </Text>
+                  <Text style={styles.profileSubtitle}>View profile</Text>
+                </View>
+                <Ionicons
+                  name="chevron-forward"
+                  size={18}
+                  color={colors.textSecondary}
+                  accessible={false}
+                />
+              </Pressable>
+            )}
 
             <ScrollView
               style={styles.menuScroll}
@@ -283,7 +348,7 @@ export default function HomeNavigationDrawer({
                           >
                             <Ionicons
                               name={item.icon}
-                              size={20}
+                              size={18}
                               color={
                                 selected ? colors.primary : colors.textSecondary
                               }
@@ -295,7 +360,7 @@ export default function HomeNavigationDrawer({
                               styles.itemTitle,
                               selected && styles.itemTitleSelected,
                             ]}
-                            numberOfLines={1}
+                            numberOfLines={2}
                           >
                             {item.label}
                           </Text>
@@ -314,6 +379,28 @@ export default function HomeNavigationDrawer({
                 </View>
               ))}
             </ScrollView>
+
+            <View style={styles.logoutFooter}>
+              <Pressable
+                onPress={() => {
+                  setVisible(false);
+                  void signOut();
+                }}
+                style={({ pressed }) => [
+                  styles.logoutButton,
+                  pressed && styles.pressed,
+                ]}
+                accessibilityRole="button"
+              >
+                <Ionicons
+                  name="log-out-outline"
+                  size={22}
+                  color={colors.danger}
+                  accessible={false}
+                />
+                <Text style={styles.logoutLabel}>Log out</Text>
+              </Pressable>
+            </View>
           </Animated.View>
         </View>
       </Modal>
@@ -323,6 +410,7 @@ export default function HomeNavigationDrawer({
 
 function createStyles(colors: {
   surface: string;
+  dialogSurface: string;
   surfaceSecondary: string;
   border: string;
   primary: string;
@@ -331,6 +419,8 @@ function createStyles(colors: {
   textSecondary: string;
   textMuted: string;
   white: string;
+  danger: string;
+  dangerBackground: string;
 }) {
   return StyleSheet.create({
     menuButton: {
@@ -353,7 +443,7 @@ function createStyles(colors: {
     drawer: {
       height: "100%",
       paddingHorizontal: 16,
-      backgroundColor: colors.surface,
+      backgroundColor: colors.dialogSurface,
       borderTopRightRadius: 24,
       borderBottomRightRadius: 24,
       borderRightWidth: 1,
@@ -369,7 +459,7 @@ function createStyles(colors: {
       flexDirection: "row",
       alignItems: "center",
       gap: 10,
-      marginBottom: 9,
+      marginBottom: 6,
     },
 
     groupDivider: {
@@ -453,12 +543,36 @@ function createStyles(colors: {
       flex: 1,
     },
 
+    logoutFooter: {
+      paddingTop: 12,
+      borderTopWidth: StyleSheet.hairlineWidth,
+      borderTopColor: colors.border,
+    },
+
+    logoutButton: {
+      minHeight: 52,
+      flexDirection: "row",
+      alignItems: "center",
+      justifyContent: "center",
+      gap: 10,
+      paddingHorizontal: 16,
+      paddingVertical: 10,
+      borderRadius: 16,
+      backgroundColor: colors.dangerBackground,
+    },
+
+    logoutLabel: {
+      fontSize: 15,
+      fontWeight: "700",
+      color: colors.danger,
+    },
+
     menuContent: {
-      paddingBottom: 16,
+      paddingBottom: 10,
     },
 
     group: {
-      marginTop: 20,
+      marginTop: 12,
     },
     groupTitle: {
       fontSize: 10,
@@ -468,17 +582,17 @@ function createStyles(colors: {
     },
 
     groupItems: {
-      gap: 6,
+      gap: 2,
     },
 
     menuItem: {
-      minHeight: 56,
+      minHeight: 42,
       flexDirection: "row",
       alignItems: "center",
-      paddingHorizontal: 10,
-      paddingVertical: 7,
-      borderRadius: 15,
-      gap: 12,
+      paddingHorizontal: 8,
+      paddingVertical: 5,
+      borderRadius: 12,
+      gap: 10,
     },
 
     menuItemSelected: {
@@ -486,9 +600,9 @@ function createStyles(colors: {
     },
 
     itemIcon: {
-      width: 40,
-      height: 40,
-      borderRadius: 13,
+      width: 32,
+      height: 32,
+      borderRadius: 10,
       alignItems: "center",
       justifyContent: "center",
       backgroundColor: colors.surfaceSecondary,
@@ -498,6 +612,7 @@ function createStyles(colors: {
     },
 
     itemTitle: {
+      flex: 1,
       fontSize: 13,
       fontWeight: "700",
       color: colors.textPrimary,

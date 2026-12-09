@@ -11,8 +11,10 @@ import { StatusBar } from "expo-status-bar";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 import { useEffect, useRef } from "react";
 
+import { hasEmployeeMobileAccess, isCompanyAdmin, isMobileAdminAccount } from "../api/auth";
 import { AuthProvider, useAuth } from "../auth/AuthProvider";
-import { MobilePolicyGate } from "../auth/MobilePolicyGate";
+import { useEmployeeModuleAccess, useManagerScope } from "../hooks/useManagerScope";
+import { useCompanySubscription } from "../hooks/useCompanySubscription";
 import { PERSISTED_QUERY_CACHE_MAX_AGE_MS } from "../queryCachePersister";
 import { ThemeProvider, useTheme } from "../theme/ThemeProvider";
 
@@ -58,6 +60,8 @@ const persistedQueryKeys = [
   ["employee-weekly-off"],
   ["task-customers"],
   ["task-customer-sites"],
+  ["employee-profile"],
+  ["mobile-settings"],
 ] as const;
 
 for (const queryKey of persistedQueryKeys) {
@@ -77,56 +81,68 @@ function AppLayout() {
   const { theme } = useTheme();
   const { accessToken, isAuthenticated, isLoading, user } = useAuth();
   useLocationSyncLifecycle();
+  const { allowsRoute } = useCompanySubscription();
 
+  const adminSession = isMobileAdminAccount(user);
+  const companyAdminSession = isCompanyAdmin(user);
+  const employeeSession = hasEmployeeMobileAccess(user);
   const userId = user?.id;
   const requiresPasswordChange = isAuthenticated && user?.mustChangePassword === true;
-  const registeredPushUser = useRef<typeof userId>(undefined);
+  const { hasReportees, canUseTeamAttendance } = useManagerScope(isAuthenticated && employeeSession && !requiresPasswordChange && allowsRoute("approvals"));
+  const { isCompanyOwner } = useEmployeeModuleAccess(isAuthenticated && employeeSession && !requiresPasswordChange && allowsRoute("approvals"));
+  const canAccessApprovals = hasReportees || isCompanyOwner || companyAdminSession;
+  const employeeId = employeeSession ? user.employee?.id : undefined;
+  const companyId = user?.companyID;
+  const promptedPushAccount = useRef<string | undefined>(undefined);
 
   useEffect(() => {
-    if (!isAuthenticated || !accessToken || userId == null) {
-      registeredPushUser.current = undefined;
+    if (Platform.OS !== "android" || !isAuthenticated || !employeeId) {
+      if (!isAuthenticated) promptedPushAccount.current = undefined;
       return;
     }
+    if (!accessToken || isLoading || requiresPasswordChange) return;
 
-    if (isLoading || requiresPasswordChange || registeredPushUser.current === userId) return;
-
+    const account = `${companyId ?? ""}:${userId}:${employeeId}`;
     const controller = new AbortController();
-    void registerMobilePushToken(accessToken, controller.signal).then((registered) => {
-      if (registered && !controller.signal.aborted) {
-        registeredPushUser.current = userId;
+    const register = (allowPrompt = false, refreshedToken?: string) =>
+      void registerMobilePushToken({ accessToken, account, signal: controller.signal, allowPrompt, refreshedToken });
+    const allowPrompt = promptedPushAccount.current !== account;
+    promptedPushAccount.current = account;
+
+    const tokenSubscription = Notifications.addPushTokenListener(({ data }) => {
+      if (typeof data === "string" && data.trim()) register(false, data);
+    });
+    const appStateSubscription = AppState.addEventListener("change", (state) => {
+      if (state === "active") register();
+    });
+    let wasOffline = false;
+    const removeNetworkListener = NetInfo.addEventListener((state) => {
+      if (state.isConnected === false) wasOffline = true;
+      if (state.isConnected === true && wasOffline) {
+        wasOffline = false;
+        register();
       }
     });
+    register(allowPrompt);
 
-    return () => controller.abort();
-  }, [accessToken, isAuthenticated, isLoading, requiresPasswordChange, userId]);
+    return () => {
+      controller.abort();
+      appStateSubscription.remove();
+      tokenSubscription.remove();
+      removeNetworkListener();
+    };
+  }, [accessToken, companyId, employeeId, isAuthenticated, isLoading, requiresPasswordChange, userId]);
 
   const segments = useSegments();
   const router = useRouter();
 
   const handledNotificationIds = useRef(new Set<string>());
+  const canOpenNotification = isAuthenticated && employeeSession && !isLoading && !requiresPasswordChange && segments[0] !== "(auth)";
 
   useEffect(() => {
-    if (requiresPasswordChange) return;
+    if (!canOpenNotification) return;
 
     let disposed = false;
-
-    function readValue(...values: unknown[]): string | undefined {
-      for (const value of values) {
-        if (typeof value === "string" && value.trim()) {
-          return value.trim();
-        }
-
-        if (
-          typeof value === "number" &&
-          Number.isSafeInteger(value) &&
-          value > 0
-        ) {
-          return String(value);
-        }
-      }
-
-      return undefined;
-    }
 
     function handleNotificationResponse(
       response: Notifications.NotificationResponse,
@@ -145,76 +161,8 @@ function AppLayout() {
       }
 
       handledNotificationIds.current.add(notificationId);
-
-      const rawData = notification.request.content.data;
-      const data =
-        rawData && typeof rawData === "object"
-          ? (rawData as Record<string, unknown>)
-          : {};
-
-      const kind = (readValue(data.kind) ?? "").toLowerCase();
-      const url = readValue(data.url, data.href) ?? "";
-      const lowerUrl = url.toLowerCase();
-
-      const messageId = readValue(data.memoId, data.messageId);
-      const leaveId = readValue(
-        data.leaveId,
-        data.leaveApplicationId,
-        data.requestId,
-      );
-      const reimbursementId = readValue(
-        data.reimbursementId,
-        data.claimId,
-        data.requestId,
-      );
-
-      if (
-        kind === "memo" ||
-        /\/chat(?:\/|[?#]|$)|[?&]tab=messaging|employee[-_]?memo/.test(lowerUrl)
-      ) {
-        if (messageId) {
-          router.push({
-            pathname: "/(tabs)/chat",
-            params: { messageId },
-          });
-        } else {
-          router.push("/(tabs)/chat");
-        }
-      } else if (
-        kind === "leave" ||
-        /empleaveapplication|leave-details/.test(lowerUrl)
-      ) {
-        if (leaveId) {
-          router.push({
-            pathname: "/leave-details",
-            params: { id: leaveId },
-          });
-        } else {
-          router.push("/(tabs)/leave");
-        }
-      } else if (
-        kind === "reimbursement" ||
-        /empreimbursement|reimburse|expense/.test(lowerUrl)
-      ) {
-        if (reimbursementId) {
-          router.push({
-            pathname: "/reimbursement-details",
-            params: { id: reimbursementId },
-          });
-        } else {
-          router.push("/(tabs)/reimbursement");
-        }
-      } else if (
-        kind === "payslip" ||
-        /payslip|salary|payout|payroll/.test(lowerUrl)
-      ) {
-        router.push("/(tabs)/payout");
-      } else if (kind === "task" || /task|empmytasks/.test(lowerUrl)) {
-        router.push("/tasks");
-      } else if (kind === "holiday" || /holiday|calendar/.test(lowerUrl)) {
-      } else {
-        router.push("/notifications");
-      }
+      void queryClient.invalidateQueries({ queryKey: ["notifications", "feed"] });
+      router.navigate("/(tabs)");
 
       // Remove only the notification the user tapped.
       void Notifications.dismissNotificationAsync(notificationId).catch(
@@ -231,6 +179,10 @@ function AppLayout() {
     const subscription = Notifications.addNotificationResponseReceivedListener(
       handleNotificationResponse,
     );
+
+    const receivedSubscription = Notifications.addNotificationReceivedListener(() => {
+      void queryClient.invalidateQueries({ queryKey: ["notifications", "feed"] });
+    });
 
     // Handle a notification that launched the app from a closed state.
     void Notifications.getLastNotificationResponseAsync()
@@ -249,32 +201,9 @@ function AppLayout() {
     return () => {
       disposed = true;
       subscription.remove();
+      receivedSubscription.remove();
     };
-  }, [requiresPasswordChange, router]);
-
-  useEffect(() => {
-    if (isLoading) {
-      return;
-    }
-
-    const inAuthGroup = segments[0] === "(auth)";
-
-    if (requiresPasswordChange) {
-      if (!inAuthGroup || segments[1] !== "change-temporary-password") {
-        router.replace("/(auth)/change-temporary-password");
-      }
-      return;
-    }
-
-    if (!isAuthenticated && (!inAuthGroup || segments[1] === "change-temporary-password")) {
-      router.replace("/(auth)/login");
-      return;
-    }
-
-    if (isAuthenticated && inAuthGroup) {
-      router.replace("/(tabs)");
-    }
-  }, [isAuthenticated, isLoading, requiresPasswordChange, segments, router]);
+  }, [canOpenNotification, router]);
 
   if (isLoading) {
     return null;
@@ -285,94 +214,146 @@ function AppLayout() {
       <StatusBar style={theme === "dark" ? "light" : "dark"} />
 
       <Stack>
-        <Stack.Screen name="(auth)" options={{ headerShown: false }} />
+        <Stack.Protected guard={!isAuthenticated || requiresPasswordChange}>
+          <Stack.Screen name="(auth)" options={{ headerShown: false }} />
+        </Stack.Protected>
 
-        <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
-        <Stack.Screen
-          name="attendance-history"
-          options={{ headerShown: false }}
-        />
+        <Stack.Protected guard={isAuthenticated && (adminSession || employeeSession) && !requiresPasswordChange}>
+          <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
+          <Stack.Screen name="profile" options={{ headerShown: false }} />
+          <Stack.Screen name="privacy-and-user-policy" options={{ headerShown: false }} />
+          <Stack.Screen name="terms-of-use" options={{ headerShown: false }} />
+          <Stack.Screen name="help-and-support" options={{ headerShown: false }} />
+          <Stack.Screen name="request-account-data-deletion" options={{ headerShown: false }} />
+        </Stack.Protected>
 
-        <Stack.Screen name="payslip/[id]" options={{ headerShown: false }} />
+        <Stack.Protected guard={isAuthenticated && !requiresPasswordChange && (companyAdminSession || adminSession || (employeeSession && allowsRoute("privacy-and-data-policy")))}>
+          <Stack.Screen name="privacy-and-data-policy" options={{ headerShown: false }} />
+        </Stack.Protected>
 
-        <Stack.Screen name="profile" options={{ headerShown: false }} />
+        <Stack.Protected guard={isAuthenticated && employeeSession && !requiresPasswordChange}>
+          <Stack.Protected guard={allowsRoute("attendance-history")}>
+            <Stack.Screen
+              name="attendance-history"
+              options={{ headerShown: false }}
+            />
+          </Stack.Protected>
 
-        <Stack.Screen
-          name="task-details"
-          options={{
-            headerShown: false,
-            contentStyle: {
-              backgroundColor: theme === "dark" ? "#0F1115" : "#F7F8FA",
-            },
-          }}
-        />
-        <Stack.Screen
-          name="create-task"
-          options={{
-            headerShown: false,
-            contentStyle: {
-              backgroundColor: theme === "dark" ? "#0F1115" : "#F7F8FA",
-            },
-          }}
-        />
+          <Stack.Protected guard={allowsRoute("payslip/[id]")}>
+            <Stack.Screen name="payslip/[id]" options={{ headerShown: false }} />
+          </Stack.Protected>
 
-        <Stack.Screen
-          name="task-chat"
-          options={{
-            headerShown: false,
-            contentStyle: {
-              backgroundColor: theme === "dark" ? "#0F1115" : "#F7F8FA",
-            },
-          }}
-        />
-        <Stack.Screen
-          name="my-team/[category]"
-          options={{ headerShown: false }}
-        />
+          <Stack.Protected guard={allowsRoute("notice")}>
+            <Stack.Screen name="notice" options={{ headerShown: false }} />
+          </Stack.Protected>
 
-        <Stack.Screen
-          name="my-team/employee/[id]"
-          options={{ headerShown: false }}
-        />
+          <Stack.Protected guard={allowsRoute("task-details")}>
+            <Stack.Screen
+              name="task-details"
+              options={{
+                headerShown: false,
+                contentStyle: {
+                  backgroundColor: theme === "dark" ? "#0F1115" : "#F7F8FA",
+                },
+              }}
+            />
+          </Stack.Protected>
+          <Stack.Protected guard={allowsRoute("create-task")}>
+            <Stack.Screen
+              name="create-task"
+              options={{
+                headerShown: false,
+                contentStyle: {
+                  backgroundColor: theme === "dark" ? "#0F1115" : "#F7F8FA",
+                },
+              }}
+            />
+          </Stack.Protected>
 
-        <Stack.Screen name="my-team" options={{ headerShown: false }} />
+          <Stack.Protected guard={allowsRoute("task-remark")}>
+            <Stack.Screen
+              name="task-remark"
+              options={{
+                headerShown: false,
+                contentStyle: {
+                  backgroundColor: theme === "dark" ? "#0F1115" : "#F7F8FA",
+                },
+              }}
+            />
+          </Stack.Protected>
 
-        <Stack.Screen name="approvals" options={{ headerShown: false }} />
-        <Stack.Screen name="manager-roster" options={{ headerShown: false }} />
 
-        <Stack.Screen name="my-reportees" options={{ headerShown: false }} />
+          <Stack.Protected guard={canAccessApprovals}>
+            <Stack.Protected guard={allowsRoute("approvals")}>
+              <Stack.Screen name="approvals" options={{ headerShown: false }} />
+            </Stack.Protected>
+          </Stack.Protected>
 
-        <Stack.Screen
-          name="my-reportees/[category]"
-          options={{ headerShown: false }}
-        />
+          <Stack.Protected guard={hasReportees}>
+            <Stack.Protected guard={allowsRoute("manager-roster")}>
+              <Stack.Screen name="manager-roster" options={{ headerShown: false }} />
+            </Stack.Protected>
+          </Stack.Protected>
 
-        <Stack.Screen name="notifications" options={{ headerShown: false }} />
+          <Stack.Protected guard={allowsRoute("my-team") && canUseTeamAttendance}>
+            <Stack.Screen
+              name="my-team/employee/[id]"
+              options={{ headerShown: false }}
+            />
 
-        <Stack.Screen name="leave-details" options={{ headerShown: false }} />
+            <Stack.Screen name="my-team" options={{ headerShown: false }} />
+            <Stack.Screen name="my-team/[category]" options={{ headerShown: false }} />
+          </Stack.Protected>
 
-        <Stack.Screen
-          name="reimbursement-details"
-          options={{ headerShown: false }}
-        />
+          <Stack.Protected guard={allowsRoute("my-reportees") && hasReportees}>
+            <Stack.Screen name="my-reportees" options={{ headerShown: false }} />
+            <Stack.Screen name="my-reportees/[category]" options={{ headerShown: false }} />
+          </Stack.Protected>
 
-        <Stack.Screen
-          name="edit-reimbursement"
-          options={{ headerShown: false }}
-        />
+          <Stack.Protected guard={allowsRoute("notifications")}>
+            <Stack.Screen name="notifications" options={{ headerShown: false }} />
+          </Stack.Protected>
 
-        <Stack.Screen
-          name="new-leave-request"
-          options={{ headerShown: false }}
-        />
+          <Stack.Screen name="leave-details" options={{ headerShown: false }} />
 
-        <Stack.Screen
-          name="new-reimbursement"
-          options={{ headerShown: false }}
-        />
+          <Stack.Protected guard={allowsRoute("reimbursement-details")}>
+            <Stack.Screen
+              name="reimbursement-details"
+              options={{ headerShown: false }}
+            />
+          </Stack.Protected>
+
+          <Stack.Protected guard={allowsRoute("edit-reimbursement")}>
+            <Stack.Screen
+              name="edit-reimbursement"
+              options={{ headerShown: false }}
+            />
+          </Stack.Protected>
+
+          <Stack.Screen name="new-leave-request" options={{ headerShown: false }} />
+
+          <Stack.Protected guard={allowsRoute("new-reimbursement")}>
+            <Stack.Screen
+              name="new-reimbursement"
+              options={{ headerShown: false }}
+            />
+          </Stack.Protected>
+          <Stack.Screen name="diagnostics" />
+        </Stack.Protected>
       </Stack>
     </>
   );
+}
+
+function StartupChecks() {
+  const { isLoading } = useAuth();
+  useCompanySubscription({ refreshOnForeground: true });
+
+  useEffect(() => {
+    if (!isLoading) void SplashScreen.hideAsync();
+  }, [isLoading]);
+
+  return null;
 }
 
 export default function RootLayout() {
@@ -400,12 +381,6 @@ export default function RootLayout() {
     Inter_900Black,
   });
 
-  useEffect(() => {
-    if (fontsLoaded || fontError) {
-      void SplashScreen.hideAsync();
-    }
-  }, [fontsLoaded, fontError]);
-
   if (!fontsLoaded && !fontError) {
     return null;
   }
@@ -414,9 +389,8 @@ export default function RootLayout() {
       <SafeAreaProvider>
         <ThemeProvider>
           <AuthProvider>
-            <MobilePolicyGate>
-              <AppLayout />
-            </MobilePolicyGate>
+            <StartupChecks />
+            <AppLayout />
           </AuthProvider>
         </ThemeProvider>
       </SafeAreaProvider>

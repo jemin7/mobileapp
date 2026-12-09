@@ -7,40 +7,46 @@ import { AppText as Text } from "../InterTypography";
 
 import { useTheme } from "../../theme/ThemeProvider";
 type AttendanceDateSelectorProps = {
+  label: string;
   selectedDate: string | null;
+  minimumDateKey?: string | null;
+  maximumDateKey?: string | null;
+  allowFutureDates?: boolean;
   onDateChange: (date: string) => void;
 };
 
 export default function AttendanceDateSelector({
+  label,
   selectedDate,
+  minimumDateKey,
+  maximumDateKey,
+  allowFutureDates = false,
   onDateChange,
 }: AttendanceDateSelectorProps) {
   const { colors } = useTheme();
 
-  const [showPicker, setShowPicker] = useState(false);
+  const [draftDate, setDraftDate] = useState<Date | null>(null);
 
   const styles = createStyles(colors);
 
-  const selectedDateObject = selectedDate ? dateKeyToDate(selectedDate) : new Date();
-
+  const minimumDate = minimumDateKey ? dateKeyToDate(minimumDateKey) : undefined;
+  const maximumDate = maximumDateKey ? dateKeyToDate(maximumDateKey) : allowFutureDates ? undefined : new Date();
+  const initialDate = selectedDate ? dateKeyToDate(selectedDate) : maximumDate ?? new Date();
   const displayText = selectedDate ? formatDisplayDate(selectedDate) : "Select date";
 
-  const handleValueChange = (_event: unknown, date: Date) => {
+  const handleConfirm = (date: Date) => {
     onDateChange(formatDateKey(date));
-
-    if (Platform.OS === "android") {
-      setShowPicker(false);
-    }
+    setDraftDate(null);
   };
 
-  const handleDismiss = () => {
-    setShowPicker(false);
-  };
+  const handleDismiss = () => setDraftDate(null);
 
   return (
     <>
       <Pressable
-        onPress={() => setShowPicker(true)}
+        onPress={() => setDraftDate(initialDate)}
+        accessibilityRole="button"
+        accessibilityLabel={`${label}, ${displayText}`}
         style={({ pressed }) => [styles.container, pressed && styles.pressed]}
       >
         <Text style={[styles.text, selectedDate && styles.selectedText]}>{displayText}</Text>
@@ -48,39 +54,41 @@ export default function AttendanceDateSelector({
         <Ionicons name="calendar-outline" size={21} color={colors.primary} />
       </Pressable>
 
-      {Platform.OS === "android" && showPicker ? (
+      {Platform.OS === "android" && draftDate ? (
         <DateTimePicker
-          value={selectedDateObject}
+          value={draftDate}
           mode="date"
           display="default"
-          maximumDate={new Date()}
-          onValueChange={handleValueChange}
+          minimumDate={minimumDate}
+          maximumDate={maximumDate}
+          onValueChange={(_event, date) => handleConfirm(date)}
           onDismiss={handleDismiss}
         />
       ) : null}
 
-      {Platform.OS === "ios" && (
+      {Platform.OS === "ios" && draftDate && (
         <Modal
-          visible={showPicker}
           transparent
           animationType="fade"
-          onRequestClose={() => setShowPicker(false)}
+          onRequestClose={handleDismiss}
         >
           <View style={styles.modalBackdrop}>
             <View style={styles.modalCard}>
-              <Text style={styles.modalTitle}>Select date</Text>
+              <Text style={styles.modalTitle}>{label}</Text>
 
               <DateTimePicker
-                value={selectedDateObject}
+                value={draftDate}
                 mode="date"
                 display="spinner"
-                maximumDate={new Date()}
-                onValueChange={handleValueChange}
+                minimumDate={minimumDate}
+                maximumDate={maximumDate}
+                onValueChange={(_event, date) => setDraftDate(date)}
                 onDismiss={handleDismiss}
               />
 
               <Pressable
-                onPress={() => setShowPicker(false)}
+                onPress={() => handleConfirm(draftDate)}
+                accessibilityRole="button"
                 style={({ pressed }) => [styles.doneButton, pressed && styles.pressed]}
               >
                 <Text style={styles.doneButtonText}>Done</Text>
@@ -121,6 +129,7 @@ function formatDisplayDate(dateKey: string) {
 
 function createStyles(colors: {
   surface: string;
+  dialogSurface: string;
   border: string;
   textMuted: string;
   textPrimary: string;
@@ -131,7 +140,7 @@ function createStyles(colors: {
     container: {
       minHeight: 56,
 
-      paddingHorizontal: 16,
+      paddingHorizontal: 12,
 
       borderRadius: 16,
 
@@ -177,7 +186,7 @@ function createStyles(colors: {
 
       padding: 20,
 
-      backgroundColor: colors.surface,
+      backgroundColor: colors.dialogSurface,
     },
 
     modalTitle: {

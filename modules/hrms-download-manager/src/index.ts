@@ -1,8 +1,7 @@
-import { Platform } from "react-native";
 import { requireOptionalNativeModule } from "expo-modules-core";
 
 type HrmsDownloadManagerNativeModule = {
-  downloadPdf(url: string, fileName: string, token: string): Promise<string>;
+  saveFile(sourceUri: string, fileName: string, mimeType: string): Promise<void>;
 };
 
 const nativeModule =
@@ -10,24 +9,14 @@ const nativeModule =
     "HrmsDownloadManager",
   );
 
-export async function downloadPdfToPublicDownloads(
-  url: string,
+export async function saveFileToPublicDownloads(
+  sourceUri: string,
   fileName: string,
-  token: string,
-): Promise<string> {
-  if (Platform.OS !== "android") {
-    throw new Error("Direct Downloads is supported only on Android.");
+  mimeType: string,
+): Promise<void> {
+  if (typeof nativeModule?.saveFile !== "function") {
+    throw new Error("Install the latest EN-Time HR build to save files to Downloads.");
   }
 
-  if (!nativeModule) {
-    throw new Error(
-      "The Android download module is unavailable. Install an EN-Time HR development build; Expo Go does not include this module.",
-    );
-  }
-
-  if (!token.trim()) {
-    throw new Error("Please sign in to download your payslip.");
-  }
-
-  return nativeModule.downloadPdf(url, fileName, token);
+  await nativeModule.saveFile(sourceUri, fileName, mimeType);
 }

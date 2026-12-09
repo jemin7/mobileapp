@@ -1,21 +1,69 @@
 import { apiRequest, apiUploadFile } from "./client";
 import type { EmployeeUser } from "./auth";
+import { readCursorPage } from "./cursorPage";
+
+const siteVisitTypes = new Set(["site visit", "customer visit", "service"]);
+
+export function isSiteVisitTaskType(taskType?: string | null) {
+  return siteVisitTypes.has(taskType?.trim().toLowerCase() ?? "");
+}
+
+export type TaskSitePunch = {
+  id: number;
+  kind: "in" | "out";
+  at: string;
+  employeeID?: number | null;
+};
+
+export type TaskEngineerAssignment = {
+  manageEmployeeID?: number | null;
+  hrmsEmployeeId?: number | string | null;
+  engineerEmail?: string | null;
+  email?: string | null;
+  status?: string | null;
+  assignmentStatus?: string | null;
+  requiresAccept?: boolean | null;
+  showInRequests?: boolean | null;
+  visitSequence?: number | null;
+};
 
 export type TaskProject = {
   taskType?: string | null;
+  erpTaskId?: number | string | null;
+  assignments?: {
+    manageEmployeeID?: number | null;
+    manageEmployee?: { employeeFirstName?: string | null; employeeLastName?: string | null } | null;
+  }[];
+  engineerAssignments?: TaskEngineerAssignment[];
+  pendingAssignmentHrmsEmployeeIds?: (number | string)[];
+  sitePunches?: TaskSitePunch[];
   scheduleDateTime?: string | null;
+  customerName?: string | null;
+  customer?: { customerName?: string | null } | null;
+  siteName?: string | null;
   site?: {
     branchName?: string | null;
     city?: string | null;
+    address?: string | null;
   } | null;
+  siteAddress?: string | null;
+  contacts?: TaskProjectContact[] | null;
+  projectTags?: { tag?: TaskTagOption | null }[] | null;
   id: number | string;
   taskName?: string | null;
   taskCode?: string | null;
   status?: string | null;
   createdByEmployeeID?: number | null;
+  createdByName?: string | null;
+  createdByEmployee?: {
+    employeeFirstName?: string | null;
+    employeeLastName?: string | null;
+    employeeID?: string | null;
+  } | null;
   priority?: string | null;
   description?: string | null;
   dueDate?: string | null;
+  dueDateTime?: string | null;
   dueAt?: string | null;
   createdAt?: string | null;
   updatedAt?: string | null;
@@ -52,6 +100,13 @@ export type GetTasksParams = {
   assignedToMe?: boolean;
 };
 
+export type TaskProjectContact = {
+  contactName: string;
+  contactNumber: string;
+  contactEmail?: string;
+  designation?: string;
+};
+
 export type CreateTaskPayload = {
   taskType: string;
   customerID?: number;
@@ -61,6 +116,13 @@ export type CreateTaskPayload = {
   priority: "Low" | "Medium" | "High" | "Urgent";
   dueAt: string;
   assignedEmployeeIds: number[];
+  tagIds?: number[];
+  contacts?: TaskProjectContact[];
+};
+
+export type TaskTagOption = {
+  id: number;
+  name: string;
 };
 
 export type TaskCustomerOption = {
@@ -97,6 +159,20 @@ function buildTaskViewerQuery(user: EmployeeUser) {
   return query;
 }
 
+export function getSiteVisitTaskTags(
+  user: EmployeeUser,
+  token: string,
+  signal?: AbortSignal,
+) {
+  const query = buildTaskViewerQuery(user);
+  query.set("taskType", "Site Visit");
+
+  return apiRequest<TaskTagOption[]>(`/task-setup/tags?${query.toString()}`, {
+    token,
+    signal,
+  });
+}
+
 export async function getTaskCustomers(user: EmployeeUser, token: string) {
   const query = buildTaskViewerQuery(user);
   query.set("limit", "50");
@@ -122,6 +198,7 @@ export async function getTaskCustomerSites(
 export async function getTasks(
   params: GetTasksParams,
   token: string,
+  signal?: AbortSignal,
 ): Promise<TaskListResponse> {
   if (!token) {
     throw new Error("You must be signed in to load tasks.");
@@ -173,6 +250,7 @@ export async function getTasks(
   return apiRequest<TaskListResponse>(`/task-projects?${query.toString()}`, {
     method: "GET",
     token,
+    signal,
   });
 }
 
@@ -211,6 +289,43 @@ function buildTaskChatQuery(user: EmployeeUser) {
   return query.toString();
 }
 
+export async function getTaskProject(id: number, user: EmployeeUser, token: string, signal?: AbortSignal) {
+  const task = await apiRequest<TaskProject>(`/task-projects/${id}?${buildTaskViewerQuery(user)}`, {
+    token, signal, cache: "no-store",
+  });
+  if (!task || Number(task.id) !== id) throw new Error("This task is unavailable.");
+  return task;
+}
+
+export async function recordTaskSitePunch(
+  task: TaskProject,
+  kind: "checkin" | "checkout",
+  location: { latitude: number; longitude: number; accuracyMeters?: number },
+  user: EmployeeUser,
+  token: string,
+) {
+  const params = buildTaskViewerQuery(user);
+  const name = [user.employee?.firstName, user.employee?.lastName].filter(Boolean).join(" ").trim() || user.username;
+  const at = new Date();
+
+  if (Number(task.erpTaskId) > 0) {
+    return apiRequest<TaskProject>(`/task-projects/${task.id}/site-visit?${params}`, {
+      method: "POST",
+      token,
+      body: JSON.stringify({ kind, ...location, at: at.toISOString() }),
+    });
+  }
+
+  const label = kind === "checkin" ? "Site Mark IN" : "Site Mark OUT";
+  const message = `${label} at ${at.toLocaleString("en-IN")}\nCoordinates: ${location.latitude}, ${location.longitude}`;
+  await apiRequest<TaskChatMessage>(`/task-projects/${task.id}/chats?${params}`, {
+    method: "POST",
+    token,
+    body: JSON.stringify({ message, remark: message, senderName: name, employeeID: user.employee?.id }),
+  });
+  return null;
+}
+
 export async function updateTaskStatus(
   taskId: number | string,
   user: EmployeeUser,
@@ -231,6 +346,21 @@ export async function updateTaskStatus(
       body: JSON.stringify({ status, actorName }),
     },
   );
+}
+
+export async function getTaskChatPage(
+  taskId: number | string,
+  user: EmployeeUser,
+  token: string,
+  cursor: string | null,
+  signal?: AbortSignal,
+) {
+  const params = new URLSearchParams(buildTaskChatQuery(user));
+  params.set("limit", "10");
+  if (cursor) params.set("cursor", cursor);
+  return readCursorPage<TaskChatMessage>(await apiRequest<unknown>(`/task-projects/${taskId}/chats?${params}`, {
+    token, signal,
+  }));
 }
 
 export async function getTaskChats(

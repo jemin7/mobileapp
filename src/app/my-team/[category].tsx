@@ -1,4 +1,3 @@
-
 import { Ionicons } from "@expo/vector-icons";
 import { useLocalSearchParams, useRouter } from "expo-router";
 import { useMemo, useState } from "react";
@@ -17,9 +16,11 @@ import { SafeAreaView } from "react-native-safe-area-context";
 import { AppText as Text } from "../../components/InterTypography";
 import { resolveBackendFileUrl } from "../../api/client";
 import type { TeamAttendanceMember } from "../../api/team";
-import { useManagerTeamMembers } from "../../hooks/useManagerTeamMembers";
+import { usePagedTeamMembers } from "../../hooks/usePagedTeamMembers";
+import CursorListFooter from "../../components/CursorListFooter";
 import { getTeamOption } from "../../teamOptions";
 import { useTheme } from "../../theme/ThemeProvider";
+import { getAttendanceStatusColors } from "../../utils/attendanceStatusColors";
 
 type TeamColors = ReturnType<typeof useTheme>["colors"];
 
@@ -71,34 +72,6 @@ function formatPunchTime(value?: string | null) {
   });
 }
 
-function getStatusTone(status: string, colors: TeamColors) {
-  if (status === "Checked in") {
-    return {
-      foreground: colors.success,
-      background: colors.successBackground,
-    };
-  }
-
-  if (status === "Checked out") {
-    return {
-      foreground: colors.primary,
-      background: colors.primaryLight,
-    };
-  }
-
-  if (status === "Absent") {
-    return {
-      foreground: colors.danger,
-      background: colors.dangerBackground,
-    };
-  }
-
-  return {
-    foreground: colors.warning,
-    background: colors.warningBackground,
-  };
-}
-
 export default function TeamCategoryScreen() {
   const router = useRouter();
   const params = useLocalSearchParams<{
@@ -110,27 +83,10 @@ export default function TeamCategoryScreen() {
 
   const option = getTeamOption(params.category);
 
-  const { members, isLoading, isError, error, isRefetching, refetch } =
-    useManagerTeamMembers();
-
   const [searchQuery, setSearchQuery] = useState("");
-
-  const filteredMembers = useMemo(() => {
-    const list = members.filter(option.matches);
-    const search = searchQuery.trim().toLowerCase();
-
-    if (option.id !== "total" || !search) return list;
-
-    return list.filter((member) =>
-      [
-        `${member.employeeFirstName ?? ""} ${member.employeeLastName ?? ""}`,
-        member.employeeID ?? "",
-        member.departmentName ?? "",
-        member.designation ?? "",
-        member.email ?? "",
-      ].some((value) => value.toLowerCase().includes(search)),
-    );
-  }, [members, option, searchQuery]);
+  const page = usePagedTeamMembers("team", option.id === "total" ? searchQuery : "");
+  const { isLoading, isError, error, isRefetching, refetch } = page;
+  const filteredMembers = (page.data ?? []).filter(option.matches);
 
   const handleBack = () => {
     if (router.canGoBack()) {
@@ -246,6 +202,9 @@ export default function TeamCategoryScreen() {
         keyExtractor={(item) => String(item.id)}
         renderItem={renderEmployee}
         ListHeaderComponent={listHeader}
+        onEndReached={page.isFetchNextPageError ? undefined : page.loadMore}
+        onEndReachedThreshold={0.4}
+        ListFooterComponent={<CursorListFooter hasMore={page.hasNextPage} loading={page.isFetchingNextPage} failed={page.isFetchNextPageError} onLoadMore={page.loadMore} />}
         ListEmptyComponent={
           <View style={styles.emptyContainer}>
             <View style={styles.emptyIcon}>
@@ -267,7 +226,7 @@ export default function TeamCategoryScreen() {
         refreshControl={
           <RefreshControl
             refreshing={isRefetching && !isLoading}
-            onRefresh={() => void refetch()}
+            onRefresh={() => void page.refreshFirstPage()}
             tintColor={colors.primary}
             colors={[colors.primary]}
           />
@@ -290,29 +249,15 @@ function EmployeeCard({
   colors,
   styles,
 }: EmployeeCardProps) {
-  const router = useRouter();
   const [photoError, setPhotoError] = useState(false);
   const photoUri = resolveBackendFileUrl(member.employeePhotoUrl);
 
   const status = getMemberStatus(member);
-  const tone = getStatusTone(status, colors);
+  const { color, backgroundColor } = getAttendanceStatusColors(colors, status);
 
   return (
     <View style={styles.employeeCard}>
-      <Pressable
-        onPress={() =>
-          router.push({
-            pathname: "/my-team/employee/[id]",
-            params: {
-              id: String(member.id),
-              status,
-            },
-          })
-        }
-        style={({ pressed }) => [styles.employeeTop, pressed && styles.pressed]}
-        accessibilityRole="button"
-        accessibilityLabel={`View ${getEmployeeName(member)} details`}
-      >
+      <View style={styles.employeeTop}>
         <View style={styles.avatar}>
           {photoUri && !photoError ? (
             <Image
@@ -332,19 +277,14 @@ function EmployeeCard({
         </View>
 
         <View
-          style={[styles.statusBadge, { backgroundColor: tone.background }]}
+          style={[styles.statusBadge, { backgroundColor }]}
         >
-          <Text style={[styles.statusText, { color: tone.foreground }]}>
+          <Text style={[styles.statusText, { color }]}>
             {status}
           </Text>
         </View>
 
-        <Ionicons
-          name="chevron-forward"
-          size={18}
-          color={colors.textSecondary}
-        />
-      </Pressable>
+      </View>
     </View>
   );
 }

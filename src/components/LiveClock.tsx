@@ -21,7 +21,7 @@ function formatIndiaTime(utcMs: number): string {
 
 export default function LiveClock() {
   const { colors } = useTheme();
-  const [currentTime, setCurrentTime] = useState<string | null>(null);
+  const [currentTime, setCurrentTime] = useState(() => formatIndiaTime(Date.now()));
 
   useEffect(() => {
     let cancelled = false;
@@ -72,7 +72,7 @@ export default function LiveClock() {
 
           if (!Number.isFinite(elapsedMs) || elapsedMs < 0) {
             anchor = null;
-            setCurrentTime(null);
+            setCurrentTime(formatIndiaTime(Date.now()));
             void refreshAnchor();
             return;
           }
@@ -81,9 +81,7 @@ export default function LiveClock() {
           return;
         }
 
-        // ponytail: cosmetic device-clock fallback while the trusted
-        // server-time anchor is unavailable; attendance punches stay
-        // anchored to server time.
+        // Display local time while the trusted server clock is unavailable.
         setCurrentTime(formatIndiaTime(Date.now()));
 
         // Retry periodically until a trusted server-time anchor exists.
@@ -116,7 +114,7 @@ export default function LiveClock() {
   return (
     <View style={styles.container}>
       <Text style={[styles.clock, { color: colors.textPrimary }]}>
-        {currentTime ?? "--:--:--"}
+        {currentTime}
       </Text>
     </View>
   );

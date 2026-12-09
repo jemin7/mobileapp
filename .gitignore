@@ -21,6 +21,7 @@ node_modules/
 /android/local.properties
 *.apk
 *.aab
+*.ipa
 
 # Local environment and release signing
 .env
@@ -44,6 +45,7 @@ Thumbs.db
 # IDE
 .idea/
 .vscode/
+*~
 
 # Android debug signing
 android/app/debug.keystore

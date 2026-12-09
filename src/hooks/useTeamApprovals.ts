@@ -1,17 +1,16 @@
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useCallback } from "react";
 
 import { useAuth } from "../auth/AuthProvider";
-import { getManagerScope } from "../api/team";
+import { employeeModuleAccessOptions, managerScopeOptions } from "./managerQueryOptions";
+import { employeeLeaveRequestsOptions } from "./leaveQueryOptions";
+import { isCompanyAdmin } from "../api/auth";
 import {
-  getTeamLeaveApprovals,
   getTeamReimbursementApprovals,
   getTeamAdvanceApprovals,
   getMyRegularisationApprovals,
 } from "../api/approvals";
-import {
-  getCompanyModuleAccess,
-  getEmployeeModuleAccess,
-} from "../api/moduleAccess";
+import { useCompanySubscription } from "./useCompanySubscription";
 
 function readApprovalList<T>(result: PromiseSettledResult<T[]>): T[] {
   return result.status === "fulfilled" && Array.isArray(result.value)
@@ -25,10 +24,13 @@ function approvalListFailed(result: PromiseSettledResult<unknown>): boolean {
 
 export function useTeamApprovals() {
   const { user, accessToken } = useAuth();
+  const queryClient = useQueryClient();
   const employeeId = user?.employee?.id ?? null;
+  const { hasModule } = useCompanySubscription();
+  const reimbursementEnabled = hasModule("REIMBURSEMENT");
 
   const query = useQuery({
-    queryKey: ["team-approvals", employeeId],
+    queryKey: ["team-approvals", employeeId, "reporting-scope", user?.companyID, reimbursementEnabled],
     enabled: Boolean(employeeId && accessToken),
     staleTime: 30_000,
     retry: 1,
@@ -38,14 +40,12 @@ export function useTeamApprovals() {
         throw new Error("Employee information is unavailable.");
       }
 
-      const [companyAccess, employeeAccess] = await Promise.all([
-        getCompanyModuleAccess(accessToken),
-        getEmployeeModuleAccess(accessToken),
-      ]);
+      const employeeAccess = await queryClient.fetchQuery({
+        ...employeeModuleAccessOptions(employeeId, user?.companyID, accessToken),
+        staleTime: 0,
+      });
 
-      const isCompanyOwner = employeeAccess.isCompanyOwner === true;
-
-      const entitledModules = new Set(companyAccess.modules ?? []);
+      const isCompanyOwner = employeeAccess.isCompanyOwner === true || isCompanyAdmin(user);
 
       const employeePermissions = new Map(
         (employeeAccess.permissions ?? []).map((permission) => [
@@ -54,66 +54,24 @@ export function useTeamApprovals() {
         ]),
       );
 
-      const canViewModule = (
-        productModuleKey: string,
-        permissionKeys: string[] = [],
-      ) => {
-        const subscriptionAllowed =
-          !companyAccess.subscriptionRequired ||
-          companyAccess.isSubscriptionExempt ||
-          entitledModules.has(productModuleKey);
-
-        if (!subscriptionAllowed) {
-          return false;
-        }
-
-        if (
-          employeeAccess.isCompanyOwner ||
-          !employeeAccess.hasExplicitPermissions ||
-          permissionKeys.length === 0
-        ) {
-          return true;
-        }
-
-        return permissionKeys.some(
-          (key) => employeePermissions.get(key)?.canView === true,
-        );
-      };
+      const canViewModule = (permissionKey: string) =>
+        isCompanyOwner ||
+        !employeeAccess.hasExplicitPermissions ||
+        employeePermissions.get(permissionKey)?.canView === true;
 
       const moduleAccess = {
-        teamApprovals: canViewModule("TEAM_APPROVALS_MODULE"),
-        leave: canViewModule("LEAVE_MODULE", ["LEAVE_APPLICATIONS"]),
-        reimbursement: canViewModule("REIMBURSEMENT_MODULE", [
-          "REIMBURSEMENTS",
-        ]),
-        advance: canViewModule("LOAN_ADVANCE_MODULE", ["SALARY_ADVANCES"]),
-        regularisation: canViewModule("REGULARISATION_MODULE", [
-          "REGULARISATION",
-        ]),
+        leave: canViewModule("LEAVE_APPLICATIONS"),
+        reimbursement: reimbursementEnabled && canViewModule("REIMBURSEMENTS"),
+        advance: canViewModule("SALARY_ADVANCES"),
+        regularisation: canViewModule("REGULARISATION"),
       };
-
-      const emptyResult = {
-        employeeId,
-        isCompanyOwner,
-        hasReportees: false,
-        hasApprovalsAccess: moduleAccess.teamApprovals,
-        moduleAccess,
-        pendingLeave: [],
-        pendingReimbursements: [],
-        pendingAdvances: [],
-        pendingRegularisations: [],
-        pendingCount: 0,
-        unavailableCategories: [] as string[],
-      };
-
-      if (!moduleAccess.teamApprovals) {
-        return emptyResult;
-      }
 
       const [scope, leaveResult, reimbursementResult, advanceResult, regularisationResult] =
         await Promise.allSettled([
-          getManagerScope(accessToken),
-          moduleAccess.leave ? getTeamLeaveApprovals(employeeId, accessToken) : Promise.resolve([]),
+          queryClient.fetchQuery(managerScopeOptions(employeeId, accessToken)),
+          moduleAccess.leave
+            ? queryClient.fetchQuery(employeeLeaveRequestsOptions(employeeId, accessToken))
+            : Promise.resolve([]),
           moduleAccess.reimbursement ? getTeamReimbursementApprovals(employeeId, accessToken) : Promise.resolve([]),
           moduleAccess.advance ? getTeamAdvanceApprovals(employeeId, accessToken) : Promise.resolve([]),
           moduleAccess.regularisation ? getMyRegularisationApprovals(accessToken) : Promise.resolve([]),
@@ -124,7 +82,6 @@ export function useTeamApprovals() {
       const leaveApplications = readApprovalList(leaveResult);
       const reimbursements = readApprovalList(reimbursementResult);
       const advances = readApprovalList(advanceResult);
-      const pendingRegularisations = readApprovalList(regularisationResult);
       const unavailableCategories = [
         ...(moduleAccess.leave && (!canLoadTeamRequests || approvalListFailed(leaveResult)) ? ["leave"] : []),
         ...(moduleAccess.reimbursement && (!canLoadTeamRequests || approvalListFailed(reimbursementResult)) ? ["reimbursement"] : []),
@@ -138,9 +95,11 @@ export function useTeamApprovals() {
         ...(managerScope?.reportees ?? []).map((reportee) => reportee.id),
       ]);
 
+      const isOwnReportingManager = managerScope?.directReporteeIds?.includes(employeeId) === true;
       const canReviewEmployee = (targetEmployeeId: number) =>
-        targetEmployeeId !== employeeId &&
-        (isCompanyOwner || reporteeIds.has(targetEmployeeId));
+        targetEmployeeId === employeeId
+          ? isOwnReportingManager
+          : isCompanyOwner || reporteeIds.has(targetEmployeeId);
 
       const pendingLeave = leaveApplications.filter(
         (item) =>
@@ -148,6 +107,10 @@ export function useTeamApprovals() {
           ["Pending", "Partially Approved", "RevokePending"].includes(
             item.status,
           ),
+      );
+
+      const pendingRegularisations = readApprovalList(regularisationResult).filter(
+        (item) => item.manageEmployeeID !== employeeId || isOwnReportingManager,
       );
 
       const pendingReimbursements = reimbursements.filter((item) => {
@@ -190,12 +153,23 @@ export function useTeamApprovals() {
     },
   });
 
+  const { refetch: refetchQuery } = query;
+  const refetch = useCallback(async () => {
+    await queryClient.invalidateQueries({
+      queryKey: employeeLeaveRequestsOptions(employeeId, accessToken).queryKey,
+      exact: true,
+      refetchType: "none",
+    });
+    return refetchQuery({ cancelRefetch: false });
+  }, [queryClient, employeeId, accessToken, refetchQuery]);
+
   return {
     data: query.data ?? null,
+    reimbursementEnabled,
     isLoading: query.isLoading,
     isError: query.isError,
     error: query.error,
     isRefetching: query.isRefetching,
-    refetch: query.refetch,
+    refetch,
   };
 }

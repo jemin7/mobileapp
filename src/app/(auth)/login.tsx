@@ -1,11 +1,15 @@
 import { Ionicons } from "@expo/vector-icons";
 import { useRouter } from "expo-router";
-import { useRef, useState } from "react";
+import { Fragment, useEffect, useRef, useState } from "react";
 import {
   ActivityIndicator,
+  Alert,
   Dimensions,
+  findNodeHandle,
   Image,
+  Keyboard,
   KeyboardAvoidingView,
+  Linking,
   Platform,
   Pressable,
   ScrollView,
@@ -13,6 +17,7 @@ import {
   TextInput as NativeTextInput,
   useWindowDimensions,
   View,
+  type ScrollViewInstance,
   type TextInputInstance,
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
@@ -28,11 +33,24 @@ type FocusedField = "username" | "password" | null;
 // This file lives at C:\HRMS\src\app\(auth)\login.tsx.
 // The image must exist at C:\HRMS\assets\images\login-logo.png.
 const LOGIN_LOGO = require("../../../assets/images/login-logo.png");
+const LEGAL_LINKS = [
+  { label: "Privacy Policy", url: "https://entimehr.com/privacy-policy/index.html" },
+  { label: "Terms and Conditions", url: "https://entimehr.com/terms-of-service/index.html" },
+];
+
+async function openLegalLink(url: string) {
+  try {
+    await Linking.openURL(url);
+  } catch {
+    Alert.alert("Unable to open page", "Check your connection and try again.");
+  }
+}
 
 export default function LoginScreen() {
   const router = useRouter();
-  const { signIn } = useAuth();
+  const { signIn, isLoading, isAuthenticated } = useAuth();
   const passwordInputRef = useRef<TextInputInstance>(null);
+  const scrollRef = useRef<ScrollViewInstance>(null);
   const { height, width, fontScale } = useWindowDimensions();
   // Android resizes the app window for the keyboard. Use the display height
   // for layout breakpoints so that opening the keyboard keeps the same sizes.
@@ -50,6 +68,31 @@ export default function LoginScreen() {
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [error, setError] = useState("");
   const [focusedField, setFocusedField] = useState<FocusedField>(null);
+
+  useEffect(() => {
+    if (focusedField !== "password") return;
+
+    let frame: number | undefined;
+    const revealPassword = () => {
+      if (frame !== undefined) cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(() => {
+        if (!passwordInputRef.current?.isFocused()) return;
+        const inputHandle = findNodeHandle(passwordInputRef.current);
+        if (typeof inputHandle === "number") {
+          scrollRef.current?.scrollResponderScrollNativeHandleToKeyboard(inputHandle, 16, true);
+        }
+      });
+    };
+
+    const subscription = Keyboard.addListener("keyboardDidShow", revealPassword);
+    // Moving from username to password may reuse an already visible keyboard.
+    if (Keyboard.isVisible()) revealPassword();
+
+    return () => {
+      subscription.remove();
+      if (frame !== undefined) cancelAnimationFrame(frame);
+    };
+  }, [focusedField]);
 
   const canSubmit = username.trim().length > 0 && password.length > 0 && !isSubmitting;
 
@@ -71,6 +114,9 @@ export default function LoginScreen() {
     }
   }
 
+  // The root layout redirects restored sessions after the navigator mounts.
+  if (isLoading || isAuthenticated) return null;
+
   const logoSize = mini ? 72 : compact ? 88 : 112;
 
   return (
@@ -80,6 +126,7 @@ export default function LoginScreen() {
         behavior={Platform.OS === "ios" ? "padding" : undefined}
       >
         <ScrollView
+          ref={scrollRef}
           style={styles.flex}
           contentContainerStyle={[
             styles.scrollContent,
@@ -250,6 +297,31 @@ export default function LoginScreen() {
 
             </View>
           </View>
+          <View style={styles.loginLinks}>
+            {LEGAL_LINKS.map(({ label, url }, index) => (
+              <Fragment key={url}>
+                {index > 0 && <View style={styles.loginLinkSeparator} accessible={false} />}
+                <Pressable
+                  accessibilityRole="link"
+                  onPress={() => void openLegalLink(url)}
+                  style={({ pressed }) => [styles.loginLink, pressed && styles.pressed]}
+                >
+                  <Text style={styles.loginLinkText}>{label}</Text>
+                </Pressable>
+              </Fragment>
+            ))}
+            <View style={styles.loginLinkSeparator} accessible={false} />
+            <Pressable
+              accessibilityRole="button"
+              onPress={() => Alert.alert(
+                "Help & Support",
+                "Contact your company’s HR team or EN-Time HR administrator for help with your employee account.",
+              )}
+              style={({ pressed }) => [styles.loginLink, pressed && styles.pressed]}
+            >
+              <Text style={styles.loginLinkText}>Help &amp; Support</Text>
+            </Pressable>
+          </View>
           <Text style={styles.copyright}>
             © 2026 EN-Time HR · Product by Electrohelps Networks Pvt Ltd
           </Text>
@@ -367,6 +439,33 @@ const styles = StyleSheet.create({
     backgroundColor: "#FEF3F2",
   },
   errorText: { color: "#D92D20", fontSize: 13, lineHeight: 19, flex: 1 },
+  loginLinks: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    columnGap: 2,
+  },
+  loginLinkSeparator: {
+    width: 4,
+    height: 4,
+    borderRadius: 2,
+    backgroundColor: "#8895A8",
+  },
+  loginLink: {
+    flexShrink: 1,
+    minHeight: 48,
+    minWidth: 48,
+    maxWidth: "100%",
+    paddingHorizontal: 4,
+    justifyContent: "center",
+    alignItems: "center",
+  },
+  loginLinkText: {
+    color: "#245BBB",
+    fontSize: 12,
+    fontWeight: "600",
+    textAlign: "center",
+  },
   copyright: {
     marginTop: 9,
     textAlign: "center",

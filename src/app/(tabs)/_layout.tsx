@@ -6,6 +6,7 @@ import { SafeAreaView } from "react-native-safe-area-context";
 import { logDiagnosticEvent } from "../../location/diagnosticLog";
 import { useTheme } from "../../theme/ThemeProvider";
 import CustomTabBar from "../../components/CustomTabBar";
+import { useCompanySubscription } from "../../hooks/useCompanySubscription";
 
 function TabScreenErrorBoundary({ error, retry }: ErrorBoundaryProps) {
   const { colors } = useTheme();
@@ -50,16 +51,16 @@ function TabScreenErrorBoundary({ error, retry }: ErrorBoundaryProps) {
       </Text>
 
       <Text
-        selectable
+        selectable={__DEV__}
         style={{
           marginTop: 12,
           color: colors.textSecondary,
         }}
       >
-        {error.message}
+        {__DEV__ ? error.message : "Try opening this screen again."}
       </Text>
 
-      {error.stack ? (
+      {__DEV__ && error.stack ? (
         <Text
           selectable
           style={{
@@ -96,6 +97,7 @@ export const unstable_settings = {
 };
 
 export default function TabsLayout() {
+  const { allowsRoute } = useCompanySubscription();
   return (
     <Tabs
       backBehavior="initialRoute"
@@ -106,51 +108,56 @@ export default function TabsLayout() {
       )}
       screenOptions={{
         headerShown: false,
+        lazy: true,
       }}
     >
-      <Tabs.Screen
-        name="attendance"
-        options={{
-          title: "Attendance",
-        }}
-      />
-      <Tabs.Screen name="leave" />
-      <Tabs.Screen
-        name="chat"
-        options={{
-          title: "Chat",
-        }}
-      />
-      <Tabs.Screen name="tasks" />
-      <Tabs.Screen
-        name="index"
-        options={{
-          title: "Home",
-        }}
-      />
+      <Tabs.Screen name="index" options={{ title: "Home" }} />
+      <Tabs.Protected guard={allowsRoute("attendance-history")}>
+        <Tabs.Screen
+          name="attendance"
+          options={{
+            title: "Attendance",
+          }}
+        />
+      </Tabs.Protected>
+      <Tabs.Protected guard={allowsRoute("leave")}>
+        <Tabs.Screen name="leave" />
+      </Tabs.Protected>
+      <Tabs.Protected guard={allowsRoute("tasks")}>
+        <Tabs.Screen name="tasks" />
+      </Tabs.Protected>
+      <Tabs.Protected guard={allowsRoute("reimbursement")}>
+        <Tabs.Screen name="reimbursement" />
+      </Tabs.Protected>
 
-      <Tabs.Screen name="reimbursement" />
+      <Tabs.Protected guard={allowsRoute("holidays")}>
+        <Tabs.Screen
+          name="holidays"
+          options={{
+            title: "Holidays",
+          }}
+        />
+      </Tabs.Protected>
+      <Tabs.Protected guard={allowsRoute("calendar")}>
+        <Tabs.Screen name="calendar" />
+      </Tabs.Protected>
 
-      <Tabs.Screen
-        name="holidays"
-        options={{
-          title: "Holidays",
-        }}
-      />
-      <Tabs.Screen name="calendar" />
-
-      <Tabs.Screen
-        name="loan"
-        options={{
-          title: "Loan",
-        }}
-      />
-      <Tabs.Screen
-        name="payout"
-        options={{
-          title: "Payout",
-        }}
-      />
+      <Tabs.Protected guard={allowsRoute("loan")}>
+        <Tabs.Screen
+          name="loan"
+          options={{
+            title: "Loan",
+          }}
+        />
+      </Tabs.Protected>
+      <Tabs.Protected guard={allowsRoute("payout")}>
+        <Tabs.Screen
+          name="payout"
+          options={{
+            title: "Payout",
+          }}
+        />
+      </Tabs.Protected>
     </Tabs>
   );
 }

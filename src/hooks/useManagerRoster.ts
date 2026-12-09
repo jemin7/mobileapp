@@ -1,139 +1,161 @@
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { queryOptions, useInfiniteQuery, useMutation, useQuery, useQueryClient, type InfiniteData } from "@tanstack/react-query";
 
 import { useAuth } from "../auth/AuthProvider";
-import { useManagerScope } from "./useManagerScope";
-import { useManagerTeamDirectory } from "./useManagerTeamDirectory";
-import type { TeamAttendanceMember } from "../api/team";
-
+import type { CursorPage } from "../api/cursorPage";
 import {
-  getManagerRoster,
   assignManagerRoster,
   deleteManagerRosterAssignment,
+  getReporteeRosterDays,
+  getReporteeRosterPage,
+  getRosterWorkShifts,
   type ManagerRosterAssignmentPayload,
   type ManagerRosterEmployee,
 } from "../api/managerRoster";
+import { employeeLeaveRequestsOptions } from "./leaveQueryOptions";
+import { useManagerScope } from "./useManagerScope";
 
-export function useManagerRoster(fromDate: string, toDate: string) {
+function reporteeDaysOptions(managerId: number | null, employeeId: number, token: string) {
+  return queryOptions({
+    queryKey: ["manager-roster", managerId, "days", employeeId] as const,
+    queryFn: ({ signal }) => getReporteeRosterDays(employeeId, token, signal),
+    staleTime: 30_000,
+  });
+}
+
+export function useManagerRoster(loadWorkShifts: boolean, range: { from: string; to: string }, search: string) {
   const { user, accessToken } = useAuth();
-  const employeeId = user?.employee?.id ?? user?.id ?? null;
-
-  const {
-    data: scope,
-    hasReportees: scopeHasReportees,
-    isLoading: isScopeLoading,
-    isError: isScopeError,
-    refetch: refetchScope,
-  } = useManagerScope();
-
-  const team = useManagerTeamDirectory();
-  const reportees = new Map<number, TeamAttendanceMember>();
-
-  for (const reportee of scope?.reportees ?? []) {
-    if (reportee.id !== employeeId) reportees.set(reportee.id, reportee);
-  }
-  for (const member of team.members) {
-    if (member.id !== employeeId) reportees.set(member.id, member);
-  }
-
-  const reporteeIds = [...new Set([
-    ...(scope?.reporteeIds ?? []),
-    ...(scope?.directReporteeIds ?? []),
-    ...reportees.keys(),
-  ])].filter((id) => id !== employeeId).sort((a, b) => a - b);
-  const hasReportees = scopeHasReportees || reporteeIds.length > 0;
+  const managerId = user?.employee?.id ?? user?.id ?? null;
   const queryClient = useQueryClient();
+  const { data: managerScope } = useManagerScope();
+  const totalEmployees = managerScope?.directReporteeIds
+    ? new Set(managerScope.directReporteeIds.filter((id) => id !== managerId)).size
+    : undefined;
 
-  const rosterQuery = useQuery({
-    queryKey: ["manager-roster", employeeId, fromDate, toDate, reporteeIds],
+  const rosterKey = ["manager-roster", managerId, "pages", range.from, range.to, search] as const;
+  type RosterPage = CursorPage<ManagerRosterEmployee>;
+  const directory = useInfiniteQuery<RosterPage, Error, InfiniteData<RosterPage, string | null>, typeof rosterKey, string | null>({
+    queryKey: rosterKey,
+    initialPageParam: null as string | null,
+    getNextPageParam: (page) => page.nextCursor ?? undefined,
+    queryFn: ({ pageParam, signal }) => {
+      if (!accessToken) throw new Error("Sign in to view your reportee roster.");
+      return getReporteeRosterPage(accessToken, range.from, range.to, search, pageParam, signal);
+    },
+    enabled: Boolean(managerId && accessToken),
+    staleTime: 30_000,
+  });
 
-    queryFn: () => {
-      if (!accessToken) {
-        throw new Error("Your session has expired. Please log in again.");
+  const reportees = [...new Map(
+    (directory.data?.pages ?? []).flatMap((page) => page.items.map((employee) => [employee.id, employee] as const)),
+  ).values()].filter((employee) => employee.id !== managerId);
+  const directReporteeIds = new Set(reportees.map((employee) => employee.id));
+  const companyId = user?.companyID;
+  const workShifts = useQuery({
+    queryKey: ["roster-work-shifts", companyId, managerId],
+    queryFn: ({ signal }) => {
+      if (!accessToken || !companyId) {
+        throw new Error("Your company could not be identified for work shifts.");
       }
 
-      return getManagerRoster(fromDate, toDate, accessToken, reporteeIds);
+      return getRosterWorkShifts(companyId, accessToken, signal);
     },
-
-    enabled: Boolean(
-      employeeId && accessToken && hasReportees && !team.isLoading && fromDate && toDate,
-    ),
-
-    staleTime: 30_000,
-    retry: 1,
+    enabled: Boolean(loadWorkShifts && accessToken && directReporteeIds.size),
+    staleTime: 5 * 60_000,
   });
 
   const assignMutation = useMutation({
     mutationFn: (payload: ManagerRosterAssignmentPayload) => {
-      if (!accessToken) {
-        throw new Error("Your session has expired. Please log in again.");
+      if (!accessToken) throw new Error("Sign in to assign rosters.");
+      if (!directReporteeIds.has(payload.employeeID)) {
+        throw new Error("You can assign rosters for your direct reportees.");
       }
-
       return assignManagerRoster(payload, accessToken);
     },
-
-    onSuccess: async () => {
-      await queryClient.invalidateQueries({
-        queryKey: ["manager-roster", employeeId],
-      });
-    },
+    onSuccess: () =>
+      queryClient.invalidateQueries({ queryKey: ["manager-roster", managerId] }),
   });
 
   const deleteMutation = useMutation({
     mutationFn: (assignmentId: number) => {
-      if (!accessToken) {
-        throw new Error("Your session has expired. Please log in again.");
-      }
-
+      if (!accessToken) throw new Error("Sign in to remove roster assignments.");
       return deleteManagerRosterAssignment(assignmentId, accessToken);
     },
-
-    onSuccess: async () => {
-      await queryClient.invalidateQueries({
-        queryKey: ["manager-roster", employeeId],
-      });
-    },
+    onSuccess: () =>
+      queryClient.invalidateQueries({ queryKey: ["manager-roster", managerId] }),
   });
 
-  const roster = rosterQuery.data;
-  const employees = new Map(roster?.employees.map((employee) => [employee.id, employee]));
+  async function checkAssignmentConflicts(
+    employees: typeof reportees,
+    fromDate: string,
+    toDate: string,
+  ) {
+    if (!accessToken || !managerId) throw new Error("Sign in to assign rosters.");
 
-  for (const member of reportees.values()) {
-    if (employees.has(member.id)) continue;
+    const [leave, ...rosters] = await Promise.all([
+      queryClient.fetchQuery({ ...employeeLeaveRequestsOptions(managerId, accessToken), staleTime: 0 }),
+      ...employees.map((employee) => queryClient.fetchQuery({
+        ...reporteeDaysOptions(managerId, employee.id, accessToken),
+        staleTime: 0,
+      })),
+    ]);
 
-    const employee: ManagerRosterEmployee = {
-      id: member.id,
-      employeeID: member.employeeID ?? null,
-      employeeFirstName: member.employeeFirstName ?? null,
-      employeeLastName: member.employeeLastName ?? null,
-      serviceProviderID: null,
-      companyID: null,
-      branchesID: null,
-      departmentNameID: null,
-      designationID: null,
-      allowRotatingShift: false,
-      departments: member.departmentName ? { departmentName: member.departmentName } : null,
-      designations: member.designation ? { designation: member.designation } : null,
-      rosterEmployeeID: null,
-      days: [],
-    };
-    employees.set(member.id, employee);
+    for (const [index, employee] of employees.entries()) {
+      const name = [employee.employeeFirstName, employee.employeeLastName].filter(Boolean).join(" ") || employee.employeeID || `Employee #${employee.id}`;
+      const existing = rosters[index]?.days.find((day) => {
+        const date = day.workDate.slice(0, 10);
+        return fromDate <= date && date <= toDate;
+      });
+      if (existing) {
+        throw new Error(`${name} already has an assignment on ${existing.workDate.slice(0, 10)}. Remove it before assigning a new roster.`);
+      }
+
+      const approvedLeave = leave.some((request) => {
+        if (request.manageEmployeeID !== employee.id || request.status.trim().toLowerCase() !== "approved") {
+          return false;
+        }
+
+        let entries: unknown = request.dayStatuses;
+        if (typeof entries === "string") {
+          try {
+            entries = JSON.parse(entries);
+          } catch {
+            entries = null;
+          }
+        }
+        if (Array.isArray(entries) && entries.length > 0) {
+          return entries.some((entry) => {
+            const date = typeof entry?.date === "string" ? entry.date.slice(0, 10) : "";
+            return fromDate <= date && date <= toDate;
+          });
+        }
+
+        return request.fromDate.slice(0, 10) <= toDate && request.toDate.slice(0, 10) >= fromDate;
+      });
+      if (approvedLeave) {
+        throw new Error(`${name} has approved leave in the selected date range.`);
+      }
+    }
   }
 
   return {
-    data: roster ? { ...roster, employees: [...employees.values()] } : null,
-    hasReportees,
-    isScopeLoading: isScopeLoading || team.isLoading,
-    isScopeError: isScopeError && !hasReportees,
-    isLoading: rosterQuery.isLoading,
-    isError: rosterQuery.isError,
-    error: rosterQuery.error,
-    isFetching: rosterQuery.isFetching || team.isRefetching,
-    refetch: () =>
-      Promise.all([
-        refetchScope(),
-        team.refetch(),
-        ...(hasReportees ? [rosterQuery.refetch()] : []),
-      ]),
+    employees: reportees,
+    totalEmployees,
+    hasMore: directory.hasNextPage,
+    loadMore: () => {
+      if (directory.hasNextPage && !directory.isFetching) {
+        void directory.fetchNextPage({ cancelRefetch: false });
+      }
+    },
+    directReporteeIds,
+    workShifts,
+    isLoading: directory.isLoading,
+    isError: directory.isError,
+    error: directory.error,
+    isFetchingMore: directory.isFetchingNextPage,
+    isFetchMoreError: directory.isFetchNextPageError,
+    isRefreshing: directory.isRefetching,
+    refetch: () => queryClient.resetQueries({ queryKey: rosterKey, exact: true }),
+    checkAssignmentConflicts,
     assignMutation,
     deleteMutation,
   };

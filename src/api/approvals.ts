@@ -1,5 +1,5 @@
 import { apiRequest } from "./client";
-import { getLeaveBalance } from "./leave";
+import { getEmployeeLeavePolicy, getLeaveBalance } from "./leave";
 
 export type ApprovalEmployee = {
   id?: number;
@@ -19,6 +19,9 @@ export type TeamLeaveApproval = {
   purpose?: string | null;
   status: string;
   dayStatuses?: unknown;
+  remainingSickLeave?: number | null;
+  remainingCasualLeave?: number | null;
+  remainingEarnedLeave?: number | null;
   createdAt?: string;
 };
 
@@ -34,6 +37,8 @@ export type TeamReimbursementApproval = {
     reimbursementType: string;
     amount: string | number;
     description: string;
+    attachment?: string | null;
+    receiptUrls?: string | string[] | null;
     status?: string | null;
   }[];
 };
@@ -99,7 +104,7 @@ export function getTeamLeaveApprovals(
 ) {
   return apiRequest<TeamLeaveApproval[]>(
     `/leave-application/employee/${employeeId}`,
-    { method: "GET", token },
+    { method: "GET", token, cache: "no-store" },
   );
 }
 
@@ -275,8 +280,9 @@ export async function getTeamEmployeeLeaveContext(
   employeeId: number,
   gender: string | null | undefined,
   token: string | null,
+  loadPolicy = () => getEmployeeLeavePolicy(employeeId, token),
 ): Promise<TeamEmployeeLeaveContext> {
-  const balance = await getLeaveBalance(employeeId, token);
+  const balance = await getLeaveBalance(employeeId, token, loadPolicy);
 
   const toEntry = (value: number | null | undefined) => {
     const remaining = Math.max(Number(value ?? 0), 0);

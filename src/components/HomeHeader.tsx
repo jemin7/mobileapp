@@ -1,3 +1,4 @@
+import { useEffect, useState } from "react";
 import { Image, Pressable, StyleSheet, View } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 import { AppText as Text } from "./InterTypography";
@@ -8,6 +9,7 @@ type HomeHeaderProps = {
   photoUri?: string | null;
   userName: string;
   initials: string;
+  showProfile?: boolean;
   onProfilePress?: () => void;
   onCalendarPress?: () => void;
   onDrawerNavigate: () => void;
@@ -31,6 +33,7 @@ export default function HomeHeader({
   userName,
   initials,
   photoUri,
+  showProfile = true,
   onProfilePress,
   onCalendarPress,
   onDrawerNavigate,
@@ -39,65 +42,78 @@ export default function HomeHeader({
 
   const styles = createStyles(colors);
   const greeting = getGreeting();
+  const [photoError, setPhotoError] = useState(false);
+
+  useEffect(() => {
+    setPhotoError(false);
+  }, [photoUri]);
 
   return (
     <View style={styles.container}>
       {/* Left: navigation actions */}
-      <View style={styles.profileGroup}>
-        <Pressable
-          onPress={onProfilePress}
-          style={({ pressed }) => [styles.avatar, pressed && styles.pressed]}
-          accessibilityRole="button"
-          accessibilityLabel="Profile"
-        >
-          {photoUri ? (
-            <Image
-              source={{ uri: photoUri }}
-              style={styles.avatarImage}
-              resizeMode="cover"
-            />
-          ) : (
-            <Text style={styles.avatarText}>{initials}</Text>
-          )}
-        </Pressable>
-        <View style={styles.textContainer}>
-          <Text style={styles.greeting} numberOfLines={1}>
-            {greeting},
-          </Text>
-
-          <Text
-            style={styles.name}
-            numberOfLines={1}
-            adjustsFontSizeToFit
-            minimumFontScale={0.75}
-            ellipsizeMode="tail"
+      {showProfile ? (
+        <View style={styles.profileGroup}>
+          <Pressable
+            onPress={onProfilePress}
+            disabled={!onProfilePress}
+            style={({ pressed }) => [
+              styles.avatar,
+              pressed && onProfilePress && styles.pressed,
+            ]}
+            accessibilityRole={onProfilePress ? "button" : undefined}
+            accessibilityLabel={onProfilePress ? "View profile" : undefined}
           >
-            {userName}
-          </Text>
+            {photoUri && !photoError ? (
+              <Image
+                source={{ uri: photoUri }}
+                style={styles.avatarImage}
+                resizeMode="cover"
+                onError={() => setPhotoError(true)}
+              />
+            ) : (
+              <Text style={styles.avatarText}>{initials}</Text>
+            )}
+          </Pressable>
+          <View style={styles.textContainer}>
+            <Text style={styles.greeting} numberOfLines={1}>
+              {greeting},
+            </Text>
+
+            <Text
+              style={styles.name}
+              numberOfLines={1}
+              adjustsFontSizeToFit
+              minimumFontScale={0.75}
+              ellipsizeMode="tail"
+            >
+              {userName}
+            </Text>
+          </View>
         </View>
-      </View>
+      ) : <View />}
 
       {/* Right: employee identity */}
 
       {/* Right side - evenly spaced navigation buttons */}
       <View style={styles.actions}>
-        <Pressable
-          onPress={onCalendarPress}
-          style={({ pressed }) => [
-            styles.calendarButton,
-            pressed && styles.pressed,
-          ]}
-          accessibilityRole="button"
-          accessibilityLabel="Calendar"
-        >
-          <Ionicons name="calendar-outline" size={21} color={colors.primary} />
-        </Pressable>
+        {onCalendarPress && (
+          <Pressable
+            onPress={onCalendarPress}
+            style={({ pressed }) => [
+              styles.calendarButton,
+              pressed && styles.pressed,
+            ]}
+            accessibilityRole="button"
+            accessibilityLabel="Calendar"
+          >
+            <Ionicons name="calendar-outline" size={21} color={colors.primary} />
+          </Pressable>
+        )}
         <HomeNavigationDrawer
           onNavigate={onDrawerNavigate}
           userName={userName}
           initials={initials}
           photoUri={photoUri}
-          showManagement={true}
         />
       </View>
     </View>

@@ -1,12 +1,16 @@
 
+import DateTimePicker from "@react-native-community/datetimepicker";
 import { Ionicons } from "@expo/vector-icons";
 import { useQuery } from "@tanstack/react-query";
-import { useEffect, useMemo, useState } from "react";
-import AsyncStorage from "@react-native-async-storage/async-storage";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { apiRequest } from "../../api/client";
 
 import {
   ActivityIndicator,
   Alert,
+  Image,
+  Keyboard,
+  Modal,
   Platform,
   Pressable,
   KeyboardAvoidingView,
@@ -20,7 +24,11 @@ import type { AttendancePunchRecord } from "../../api/attendance";
 import { SafeAreaView } from "react-native-safe-area-context";
 
 import type { LeaveRequest } from "../../api/leave";
-import { getEmployeeRosterDays, type ManagerRosterDay } from "../../api/managerRoster";
+import {
+  getEmployeeRosterDays,
+  getEmployeeWorkShift,
+  type ManagerRosterDay,
+} from "../../api/managerRoster";
 import type { TaskProject } from "../../api/tasks";
 import {
   AppText as Text,
@@ -34,11 +42,12 @@ import {
 import { useHolidays } from "../../hooks/useHolidays";
 import { useLeaveRequests } from "../../hooks/useLeave";
 import { useTasks } from "../../hooks/useTasks";
+import { useCompanySubscription } from "../../hooks/useCompanySubscription";
 import { useWeeklyOff } from "../../hooks/useWeeklyOff";
 import { useTheme } from "../../theme/ThemeProvider";
-import { useRouter } from "expo-router";
+import { useFocusEffect, useRouter } from "expo-router";
 
-type EventType = "attendance" | "leave" | "holiday" | "weeklyOff" | "roster" | "visit";
+type EventType = "attendance" | "leave" | "holiday" | "weeklyOff" | "roster" | "visit" | "task" | "todo";
 
 type CalendarEvent = {
   id: string;
@@ -48,21 +57,32 @@ type CalendarEvent = {
 };
 
 type CalendarTodoItem = {
-  id: string;
+  id: number;
+  dateKey: string;
   text: string;
-  completed: boolean;
-  createdAt: string;
+  dueTime: string | null;
+  done: boolean;
 };
 
 type CalendarTodoStore = Record<string, CalendarTodoItem[]>;
 
-function calendarTodoStorageKey(employeeId: number) {
-  return `hrms-calendar-todos:${employeeId}`;
-}
+const calendarTodosPath = "/calendar-todos";
 
 type CalendarColors = ReturnType<typeof useTheme>["colors"];
 
 const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+
+// A red disc with transparent corners for the selected date.
+const SELECTED_DATE_MARKER = {
+  uri: "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACAAAAAgBAMAAACBVGfHAAAAMFBMVEW5HBy5HBy5HBy5HBy5HBy5HBy5HBy5HBy5HBy5HBy5HBy5HBy5HBy5HBy5HBy5HBzwqaPMAAAAD3RSTlMAESIzRFVmd4iZqrvM3e5GKvWZAAACK0lEQVR4AQEgAt/9AAAAAAAAACSIiEIAAAAAAAAAAAAAAAKM/////8ggAAAAAAAAAAABj/////////gQAAAAAAAAAE7//////////+QAAAAAAAAG/////////////2AAAAAAAG//////////////9gAAAAAE////////////////QAAAAB7////////////////hAAAAj/////////////////gAAAL//////////////////yAACP//////////////////gAAM///////////////////AAC////////////////////IAT///////////////////9ACP///////////////////4AI////////////////////gAj///////////////////+ACP///////////////////4AE////////////////////QAL///////////////////8gAM///////////////////AAAj//////////////////4AAAv//////////////////IAAAj/////////////////gAAAAe////////////////4QAAAAT///////////////9AAAAAAG//////////////9gAAAAAABv////////////9gAAAAAAAATv//////////5AAAAAAAAAABj/////////gQAAAAAAAAAAACjP/////IIAAAAAAAAAAAAAAAJIiIQgAAAAAAAFy9eR5FQ1LUAAAAAElFTkSuQmCC",
+};
+
+const EVENT_LEGEND: { type: EventType; label: string }[] = [
+  { type: "roster", label: "Roster" },
+  { type: "leave", label: "Leave" },
+  { type: "task", label: "Task" },
+  { type: "todo", label: "ToDo" },
+];
 
 function toDateKey(date: Date) {
   const year = date.getFullYear();
@@ -172,7 +192,7 @@ function getEventColor(type: EventType, colors: CalendarColors) {
     case "attendance":
       return colors.success;
     case "leave":
-      return colors.primary;
+      return colors.success;
     case "holiday":
       return colors.danger;
     case "weeklyOff":
@@ -181,6 +201,10 @@ function getEventColor(type: EventType, colors: CalendarColors) {
       return colors.primary;
     case "visit":
       return colors.textSecondary;
+    case "task":
+      return colors.warning;
+    case "todo":
+      return "#0284C7";
   }
 }
 
@@ -198,6 +222,10 @@ function getEventIcon(type: EventType): keyof typeof Ionicons.glyphMap {
       return "calendar-outline";
     case "visit":
       return "location-outline";
+    case "task":
+      return "clipboard-outline";
+    case "todo":
+      return "list-outline";
   }
 }
 
@@ -276,6 +304,10 @@ function formatMonth(value: Date) {
   });
 }
 
+function isSiteVisit(task: TaskProject) {
+  return /site visit|customer visit/i.test(task.taskType ?? "");
+}
+
 function buildCalendarEvents(
   attendance: {
     id: number;
@@ -296,7 +328,8 @@ function buildCalendarEvents(
     date: string;
   }[],
   rosterDays: ManagerRosterDay[],
-  siteVisits: TaskProject[],
+  tasks: TaskProject[],
+  calendarTodos: CalendarTodoStore,
 ) {
   const events: Record<string, CalendarEvent[]> = {};
 
@@ -357,12 +390,33 @@ function buildCalendarEvents(
     });
   });
 
-  siteVisits.forEach((visit) => {
-    addCalendarEvent(events, getDateKey(visit.scheduleDateTime ?? visit.dueAt ?? visit.dueDate), {
-      id: `visit-${visit.id}`,
-      type: "visit",
-      title: visit.taskName?.trim() || `Visit #${visit.id}`,
-      detail: visit.site?.branchName || visit.site?.city || "Scheduled site visit",
+  tasks.forEach((task) => {
+    if (isSiteVisit(task)) {
+      addCalendarEvent(events, getDateKey(task.scheduleDateTime ?? task.dueAt ?? task.dueDate), {
+        id: `visit-${task.id}`,
+        type: "visit",
+        title: task.taskName?.trim() || `Visit #${task.id}`,
+        detail: task.site?.branchName || task.site?.city || "Scheduled site visit",
+      });
+      return;
+    }
+
+    addCalendarEvent(events, getDateKey(task.dueAt ?? task.dueDate ?? task.scheduleDateTime), {
+      id: `task-${task.id}`,
+      type: "task",
+      title: task.taskName?.trim() || "Task",
+      detail: task.status?.trim() || "Due on this date",
+    });
+  });
+
+  Object.entries(calendarTodos).forEach(([date, todos]) => {
+    todos.forEach((todo) => {
+      addCalendarEvent(events, date, {
+        id: `todo-${todo.id}`,
+        type: "todo",
+        title: todo.text,
+        detail: todo.done ? "Completed" : todo.dueTime ?? "To do",
+      });
     });
   });
 
@@ -382,7 +436,7 @@ function getRosterDayLabel(day: ManagerRosterDay) {
 
 export default function CalendarScreen() {
   const router = useRouter();
-  const { colors } = useTheme();
+  const { colors, theme } = useTheme();
   const { user, accessToken } = useAuth();
   const employeeId = user?.employee?.id ?? 0;
   const styles = createStyles(colors);
@@ -397,89 +451,47 @@ export default function CalendarScreen() {
     "events" | "punches" | "sites" | "roster" | "todo"
   >("punches");
 
-  const [calendarTodos, setCalendarTodos] = useState<CalendarTodoStore>({});
-
   const [todoDraft, setTodoDraft] = useState("");
-  const [editingTodoId, setEditingTodoId] = useState<string | null>(null);
+  const [todoTime, setTodoTime] = useState("");
+  const [todoPickerTime, setTodoPickerTime] = useState<Date | null>(null);
+  const [editingTodoId, setEditingTodoId] = useState<number | null>(null);
   const [editingTodoDraft, setEditingTodoDraft] = useState("");
+  const [todoSaving, setTodoSaving] = useState(false);
+  const todoActionInProgress = useRef(false);
 
-  const [todoLoading, setTodoLoading] = useState(true);
+  const todos = useQuery({
+    queryKey: ["calendar-todos", employeeId],
+    enabled: Boolean(employeeId && accessToken),
+    queryFn: async ({ signal }) => {
+      const result = await apiRequest<CalendarTodoItem[]>(calendarTodosPath, {
+        token: accessToken,
+        signal,
+        cache: "no-store",
+      });
+      if (!Array.isArray(result)) throw new Error("The server returned an invalid ToDo list.");
+      return result;
+    },
+  });
+  const { refetch: refreshTodos } = todos;
+  useFocusEffect(useCallback(() => {
+    if (accessToken && employeeId) void refreshTodos();
+  }, [accessToken, employeeId, refreshTodos]));
+
+  const calendarTodos = useMemo(() => {
+    const byDate: CalendarTodoStore = {};
+    for (const todo of todos.data ?? []) {
+      (byDate[todo.dateKey] ??= []).push(todo);
+    }
+    return byDate;
+  }, [todos.data]);
+
   useEffect(() => {
     setEditingTodoId(null);
     setTodoDraft("");
+    setTodoTime("");
+    setTodoPickerTime(null);
     setEditingTodoDraft("");
-  }, [selectedDate]);
-  const [todoSaving, setTodoSaving] = useState(false);
-
-  useEffect(() => {
-    let cancelled = false;
-
-    setCalendarTodos({});
-    setTodoLoading(true);
-
-    if (!employeeId) {
-      setTodoLoading(false);
-      return () => {
-        cancelled = true;
-      };
-    }
-
-    AsyncStorage.getItem(calendarTodoStorageKey(employeeId))
-      .then((stored) => {
-        if (cancelled) return;
-
-        if (!stored) {
-          setCalendarTodos({});
-          return;
-        }
-
-        try {
-          const parsed: unknown = JSON.parse(stored);
-
-          if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-            setCalendarTodos({});
-            return;
-          }
-
-          const validStore: CalendarTodoStore = {};
-
-          Object.entries(parsed as Record<string, unknown>).forEach(
-            ([date, items]) => {
-              if (!Array.isArray(items)) return;
-
-              validStore[date] = items.filter(
-                (item): item is CalendarTodoItem => {
-                  if (!item || typeof item !== "object") return false;
-
-                  const todo = item as Partial<CalendarTodoItem>;
-
-                  return (
-                    typeof todo.id === "string" &&
-                    typeof todo.text === "string" &&
-                    typeof todo.completed === "boolean" &&
-                    typeof todo.createdAt === "string"
-                  );
-                },
-              );
-            },
-          );
-
-          setCalendarTodos(validStore);
-        } catch {
-          setCalendarTodos({});
-        }
-      })
-      .catch(() => {
-        if (!cancelled) setCalendarTodos({});
-      })
-      .finally(() => {
-        if (!cancelled) setTodoLoading(false);
-      });
-
-    return () => {
-      cancelled = true;
-    };
-  }, [employeeId]);
+  }, [selectedDate, employeeId]);
   const fromDate = toDateKey(
     new Date(visibleMonth.getFullYear(), visibleMonth.getMonth(), 1),
   );
@@ -494,7 +506,15 @@ export default function CalendarScreen() {
   const leaveQuery = useLeaveRequests();
   const holidayQuery = useHolidays();
   const weeklyOffQuery = useWeeklyOff();
-  const taskQuery = useTasks({ page: 1, limit: 100 });
+  const { hasModule } = useCompanySubscription();
+  const showTasks = hasModule("TASK");
+  const taskQuery = useTasks({ page: 1, limit: 100, enabled: showTasks });
+  const workShiftQuery = useQuery({
+    queryKey: ["employee-work-shift", employeeId],
+    queryFn: ({ signal }) => getEmployeeWorkShift(employeeId, accessToken, signal),
+    enabled: Boolean(employeeId && accessToken),
+    staleTime: 30_000,
+  });
   const rosterQuery = useQuery({
     queryKey: ["employee-roster-days", employeeId],
     queryFn: () => getEmployeeRosterDays(employeeId, accessToken),
@@ -508,7 +528,7 @@ export default function CalendarScreen() {
   const weeklyOffs = weeklyOffQuery.data ?? [];
   const rosterDays = rosterQuery.data ?? [];
   const siteVisits = useMemo(
-    () => (taskQuery.data?.items ?? []).filter((task) => /site visit|customer visit/i.test(task.taskType ?? "")),
+    () => (taskQuery.data?.items ?? []).filter(isSiteVisit),
     [taskQuery.data?.items],
   );
 
@@ -520,10 +540,17 @@ export default function CalendarScreen() {
         holidays,
         weeklyOffs,
         rosterDays,
-        siteVisits,
+        taskQuery.data?.items ?? [],
+        calendarTodos,
       ),
-    [attendance, leaveRequests, holidays, weeklyOffs, rosterDays, siteVisits],
+    [attendance, leaveRequests, holidays, weeklyOffs, rosterDays, taskQuery.data?.items, calendarTodos],
   );
+
+  const rosterByDate = new Map(
+    rosterDays.map((day) => [getDateKey(day.workDate), day]),
+  );
+  const assignedShift = workShiftQuery.data;
+  const shiftDays = assignedShift?.isRotating ? undefined : assignedShift?.workShiftDay;
 
   const selectedEvents = eventMap[selectedDate] ?? [];
 
@@ -534,108 +561,76 @@ export default function CalendarScreen() {
 
   const selectedDateTodos = calendarTodos[selectedDate] ?? [];
 
-  const persistCalendarTodos = async (nextStore: CalendarTodoStore) => {
-    if (!employeeId) {
-      Alert.alert(
-        "Employee account unavailable",
-        "Please sign in again to manage your ToDos.",
-      );
-      return false;
-    }
+  const saveTodoChange = async (
+    method: "POST" | "PATCH" | "DELETE",
+    todoId?: number,
+    body?: { text?: string; dateKey?: string; dueTime?: string; done?: boolean },
+  ) => {
+    if (!accessToken || !employeeId || todoActionInProgress.current) return false;
 
+    todoActionInProgress.current = true;
+    setTodoSaving(true);
     try {
-      await AsyncStorage.setItem(
-        calendarTodoStorageKey(employeeId),
-        JSON.stringify(nextStore),
-      );
-
-      setCalendarTodos(nextStore);
+      await apiRequest(todoId === undefined ? calendarTodosPath : `${calendarTodosPath}/${todoId}`, {
+        method,
+        token: accessToken,
+        body: body ? JSON.stringify(body) : undefined,
+      });
+      await refreshTodos();
       return true;
-    } catch {
-      Alert.alert(
-        "ToDo not saved",
-        "We couldn't save this item on your device. Please try again.",
-      );
+    } catch (error) {
+      Alert.alert("Unable to update ToDo", error instanceof Error ? error.message : "Please try again.");
       return false;
+    } finally {
+      todoActionInProgress.current = false;
+      setTodoSaving(false);
     }
   };
+
+  const openTodoTimePicker = () => {
+    Keyboard.dismiss();
+    const time = new Date();
+    if (todoTime) {
+      const [hours, minutes] = todoTime.split(":").map(Number);
+      time.setHours(hours, minutes, 0, 0);
+    }
+    setTodoPickerTime(time);
+  };
+
+  const confirmTodoTime = (date: Date) => {
+    const hours = String(date.getHours()).padStart(2, "0");
+    const minutes = String(date.getMinutes()).padStart(2, "0");
+    setTodoTime(`${hours}:${minutes}`);
+    setTodoPickerTime(null);
+  };
+
   const addCalendarTodo = async () => {
-    const trimmed = todoDraft.trim();
+    const text = todoDraft.trim();
+    if (!text) return;
+    const dueTime = todoTime.trim();
+    if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(dueTime)) {
+      if (Platform.OS === "web") {
+        Alert.alert("Reminder time required", "Enter a time in 24-hour format, such as 14:30.");
+      } else {
+        openTodoTimePicker();
+      }
+      return;
+    }
 
-    if (!trimmed || !employeeId || todoSaving) return;
-
-    setTodoSaving(true);
-
-    const newTodo: CalendarTodoItem = {
-      id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
-      text: trimmed,
-      completed: false,
-      createdAt: new Date().toISOString(),
-    };
-
-    const nextStore: CalendarTodoStore = {
-      ...calendarTodos,
-      [selectedDate]: [...selectedDateTodos, newTodo],
-    };
-
-    try {
-      const saved = await persistCalendarTodos(nextStore);
-      if (saved) setTodoDraft("");
-    } finally {
-      setTodoSaving(false);
+    if (await saveTodoChange("POST", undefined, { dateKey: selectedDate, dueTime, text })) {
+      setTodoDraft("");
+      setTodoTime("");
     }
   };
 
   const saveEditedCalendarTodo = async () => {
-    const trimmed = editingTodoDraft.trim();
-
-    if (!trimmed || !editingTodoId || !employeeId || todoSaving) return;
-
-    setTodoSaving(true);
-
-    try {
-      const nextItems = selectedDateTodos.map((todo) =>
-        todo.id === editingTodoId ? { ...todo, text: trimmed } : todo,
-      );
-
-      const saved = await persistCalendarTodos({
-        ...calendarTodos,
-        [selectedDate]: nextItems,
-      });
-
-      if (saved) {
-        setEditingTodoId(null);
-        setEditingTodoDraft("");
-      }
-    } finally {
-      setTodoSaving(false);
+    const text = editingTodoDraft.trim();
+    if (!text || editingTodoId === null) return;
+    if (await saveTodoChange("PATCH", editingTodoId, { text })) {
+      setEditingTodoId(null);
+      setEditingTodoDraft("");
     }
   };
-  const toggleCalendarTodo = async (todoId: string) => {
-    const nextItems = selectedDateTodos.map((todo) =>
-      todo.id === todoId ? { ...todo, completed: !todo.completed } : todo,
-    );
-
-    await persistCalendarTodos({
-      ...calendarTodos,
-      [selectedDate]: nextItems,
-    });
-  };
-
-  const deleteCalendarTodo = async (todoId: string) => {
-    const nextItems = selectedDateTodos.filter((todo) => todo.id !== todoId);
-
-    const nextStore = { ...calendarTodos };
-
-    if (nextItems.length > 0) {
-      nextStore[selectedDate] = nextItems;
-    } else {
-      delete nextStore[selectedDate];
-    }
-
-    await persistCalendarTodos(nextStore);
-  };
-  const todayKey = toDateKey(new Date());
 
   const firstWeekday = new Date(
     visibleMonth.getFullYear(),
@@ -663,8 +658,9 @@ export default function CalendarScreen() {
     leaveQuery.isError ||
     holidayQuery.isError ||
     weeklyOffQuery.isError ||
+    workShiftQuery.isError ||
     rosterQuery.isError ||
-    taskQuery.isError;
+    (showTasks && taskQuery.isError);
 
   const isLoading =
     attendanceQuery.isLoading ||
@@ -685,12 +681,14 @@ export default function CalendarScreen() {
     setSelectedDate(toDateKey(nextMonth));
   };
 
-  const goToToday = () => {
+  const goToToday = useCallback(() => {
     const today = new Date();
 
     setVisibleMonth(new Date(today.getFullYear(), today.getMonth(), 1));
     setSelectedDate(toDateKey(today));
-  };
+  }, []);
+
+  useFocusEffect(goToToday);
 
   return (
     <SafeAreaView style={styles.safeArea} edges={["top", "left", "right"]}>
@@ -801,12 +799,24 @@ export default function CalendarScreen() {
                 );
 
                 const isSelected = selectedDate === date;
-                const isToday = todayKey === date;
                 const dayEvents = eventMap[date] ?? [];
+                const weekday = new Date(`${date}T00:00:00`).getDay();
+                const shiftDay = shiftDays?.find(
+                  ({ weekDay }) =>
+                    weekDay?.trim().slice(0, 3).toLowerCase() === WEEKDAYS[weekday].toLowerCase(),
+                );
+                const rosterDay = rosterByDate.get(date);
+                const isWeeklyOff =
+                  rosterDay?.dayType === "WEEKLY_OFF" ||
+                  (rosterDay?.dayType !== "WORK" &&
+                    (shiftDay?.weeklyOff ??
+                      dayEvents.some(({ type }) => type === "weeklyOff")));
+                const isDayOff =
+                  isWeeklyOff || dayEvents.some(({ type }) => type === "holiday");
 
-                const eventTypes = Array.from(
-                  new Set(dayEvents.map((event) => event.type)),
-                ).slice(0, 3);
+                const markedEvents = EVENT_LEGEND.filter(({ type }) =>
+                  dayEvents.some((event) => event.type === type),
+                );
 
                 return (
                   <Pressable
@@ -822,18 +832,19 @@ export default function CalendarScreen() {
                     accessibilityState={{ selected: isSelected }}
                     accessibilityLabel={`${formatFullDate(date)}, ${dayEvents.length} events`}
                   >
-                    <View
-                      style={[
-                        styles.dayNumberCircle,
-                        isSelected && styles.selectedDayCircle,
-                        isToday && !isSelected && styles.todayCircle,
-                      ]}
-                    >
+                    <View style={styles.dayNumberContainer}>
+                      {isSelected ? (
+                        <Image
+                          source={SELECTED_DATE_MARKER}
+                          style={styles.selectedDayMarker}
+                          accessible={false}
+                        />
+                      ) : null}
                       <Text
                         style={[
                           styles.dayNumber,
                           isSelected && styles.selectedDayNumber,
-                          isToday && !isSelected && styles.todayNumber,
+                          isDayOff && !isSelected && styles.dayOffNumber,
                         ]}
                       >
                         {day}
@@ -841,7 +852,7 @@ export default function CalendarScreen() {
                     </View>
 
                     <View style={styles.eventDots}>
-                      {eventTypes.map((type) => (
+                      {markedEvents.map(({ type }) => (
                         <View
                           key={type}
                           style={[
@@ -857,6 +868,27 @@ export default function CalendarScreen() {
             </View>
           </View>
 
+          <View style={styles.legend}>
+            {EVENT_LEGEND.map(({ type, label }) => (
+              <View key={type} style={styles.legendItem}>
+                <View
+                  style={[
+                    styles.legendDot,
+                    { backgroundColor: getEventColor(type, colors) },
+                  ]}
+                />
+                <Text
+                  style={styles.legendText}
+                  numberOfLines={1}
+                  adjustsFontSizeToFit
+                  minimumFontScale={0.8}
+                >
+                  {label}
+                </Text>
+              </View>
+            ))}
+          </View>
+
           <View style={styles.detailsSection}>
             <View style={styles.daySectionTabs}>
               {(
@@ -866,8 +898,8 @@ export default function CalendarScreen() {
                   { id: "roster", label: "Roster", icon: "calendar-outline" },
                   { id: "todo", label: "ToDo", icon: "list-outline" },
                 ] as const
-              ).map((section) => {
-                const active = activeDaySection === section.id;
+              ).filter((section) => section.id !== "sites" || showTasks).map((section) => {
+                const active = (activeDaySection === "sites" && !showTasks ? "punches" : activeDaySection) === section.id;
 
                 return (
                   <Pressable
@@ -960,7 +992,7 @@ export default function CalendarScreen() {
                     </View>
                   )}
                 </>
-              ) : activeDaySection === "punches" ? (
+              ) : (activeDaySection === "punches" || (activeDaySection === "sites" && !showTasks)) ? (
                 <>
                   <View style={styles.punchSectionHeader}>
                     <Text style={styles.punchSectionTitle}>
@@ -1152,14 +1184,14 @@ export default function CalendarScreen() {
 
                     <Text style={styles.punchCount}>
                       {
-                        selectedDateTodos.filter((todo) => !todo.completed)
+                        selectedDateTodos.filter((todo) => !todo.done)
                           .length
                       }{" "}
                       left
                     </Text>
                   </View>
 
-                  {todoLoading ? (
+                  {todos.isLoading ? (
                     <LoadingSkeleton label="Loading ToDos" count={2} />
                   ) : !employeeId ? (
                     <View style={styles.punchEmpty}>
@@ -1169,17 +1201,45 @@ export default function CalendarScreen() {
                     </View>
                   ) : (
                     <>
+                      {todos.isError && (
+                        <Pressable accessibilityRole="button" onPress={() => void refreshTodos()}>
+                          <Text style={styles.punchEmptyText}>Couldn’t load ToDos. Tap to retry.</Text>
+                        </Pressable>
+                      )}
                       <View style={styles.todoComposer}>
                         <TextInput
                           value={todoDraft}
                           onChangeText={setTodoDraft}
-                          placeholder="Add a reminder..."
+                          placeholder="New ToDo"
                           placeholderTextColor={colors.textMuted}
                           style={styles.todoInput}
                           maxLength={150}
                           returnKeyType="done"
                           onSubmitEditing={() => void addCalendarTodo()}
                         />
+
+                        {Platform.OS === "web" ? (
+                          <TextInput
+                            accessibilityLabel="Reminder time in 24-hour format"
+                            value={todoTime}
+                            onChangeText={setTodoTime}
+                            placeholder="HH:mm"
+                            style={[styles.todoTimeButton, styles.todoTimeText]}
+                            maxLength={5}
+                            editable={!todoSaving}
+                          />
+                        ) : (
+                          <Pressable
+                            style={styles.todoTimeButton}
+                            accessibilityRole="button"
+                            accessibilityLabel={todoTime ? `Reminder time ${todoTime}. Change time` : "Select reminder time"}
+                            onPress={openTodoTimePicker}
+                            disabled={todoSaving}
+                          >
+                            <Ionicons name="time-outline" size={18} color={colors.primary} />
+                            <Text style={styles.todoTimeText} numberOfLines={1}>{todoTime || "Time"}</Text>
+                          </Pressable>
+                        )}
 
                         <Pressable
                           onPress={() => void addCalendarTodo()}
@@ -1207,6 +1267,44 @@ export default function CalendarScreen() {
                         </Pressable>
                       </View>
 
+                      {todoPickerTime && Platform.OS === "android" && (
+                        <DateTimePicker
+                          value={todoPickerTime}
+                          mode="time"
+                          is24Hour
+                          onValueChange={(_, time) => confirmTodoTime(time)}
+                          onDismiss={() => setTodoPickerTime(null)}
+                        />
+                      )}
+                      {todoPickerTime && Platform.OS === "ios" && (
+                        <Modal
+                          transparent
+                          animationType="fade"
+                          onRequestClose={() => setTodoPickerTime(null)}
+                        >
+                          <View style={styles.todoPickerOverlay}>
+                            <View style={styles.todoPickerCard} accessibilityViewIsModal>
+                              <Text style={styles.punchSectionTitle}>Reminder time</Text>
+                              <DateTimePicker
+                                value={todoPickerTime}
+                                mode="time"
+                                display="spinner"
+                                themeVariant={theme}
+                                onValueChange={(_, time) => setTodoPickerTime(time)}
+                              />
+                              <View style={styles.todoPickerActions}>
+                                <Pressable style={styles.todoTimeButton} onPress={() => setTodoPickerTime(null)} accessibilityRole="button">
+                                  <Text style={styles.todoTimeText}>Cancel</Text>
+                                </Pressable>
+                                <Pressable style={styles.todoTimeButton} onPress={() => confirmTodoTime(todoPickerTime)} accessibilityRole="button">
+                                  <Text style={styles.todoTimeText}>Done</Text>
+                                </Pressable>
+                              </View>
+                            </View>
+                          </View>
+                        </Modal>
+                      )}
+
                       {selectedDateTodos.length === 0 ? (
                         <View style={styles.punchEmpty}>
                           <Ionicons
@@ -1226,27 +1324,28 @@ export default function CalendarScreen() {
                           {selectedDateTodos.map((todo) => (
                             <View key={todo.id} style={styles.todoItem}>
                               <Pressable
-                                onPress={() => void toggleCalendarTodo(todo.id)}
+                                onPress={() => void saveTodoChange("PATCH", todo.id, { done: !todo.done })}
+                                disabled={todoSaving}
                                 style={styles.todoCheckButton}
                                 accessibilityRole="checkbox"
                                 accessibilityState={{
-                                  checked: todo.completed,
+                                  checked: todo.done,
                                 }}
                                 accessibilityLabel={
-                                  todo.completed
+                                  todo.done
                                     ? "Mark ToDo incomplete"
                                     : "Mark ToDo complete"
                                 }
                               >
                                 <Ionicons
                                   name={
-                                    todo.completed
+                                    todo.done
                                       ? "checkmark-circle"
                                       : "ellipse-outline"
                                   }
                                   size={23}
                                   color={
-                                    todo.completed
+                                    todo.done
                                       ? colors.success
                                       : colors.textMuted
                                   }
@@ -1316,21 +1415,22 @@ export default function CalendarScreen() {
                                     <Text
                                       style={[
                                         styles.todoItemText,
-                                        todo.completed &&
+                                        todo.done &&
                                           styles.todoItemTextCompleted,
                                       ]}
                                     >
-                                      {todo.text}
+                                      {todo.text}{todo.dueTime ? ` · ${todo.dueTime}` : ""}
                                     </Text>
                                   </Pressable>
 
                                   <Pressable
                                     onPress={() =>
-                                      void deleteCalendarTodo(todo.id)
+                                      void saveTodoChange("DELETE", todo.id)
                                     }
                                     style={styles.todoDeleteButton}
                                     accessibilityRole="button"
                                     accessibilityLabel="Delete ToDo"
+                                    disabled={todoSaving}
                                   >
                                     <Ionicons
                                       name="trash-outline"
@@ -1422,7 +1522,8 @@ function createStyles(colors: CalendarColors) {
 
     todoInput: {
       flex: 1,
-      minHeight: 46,
+      minWidth: 0,
+      minHeight: 48,
       paddingHorizontal: 13,
       paddingVertical: 10,
       borderRadius: 13,
@@ -1433,9 +1534,51 @@ function createStyles(colors: CalendarColors) {
       color: colors.textPrimary,
     },
 
+    todoTimeButton: {
+      minWidth: 68,
+      minHeight: 48,
+      paddingHorizontal: 8,
+      borderRadius: 13,
+      borderWidth: 1,
+      borderColor: colors.border,
+      backgroundColor: colors.surface,
+      flexDirection: "row",
+      alignItems: "center",
+      justifyContent: "center",
+      gap: 4,
+    },
+
+    todoTimeText: {
+      fontSize: 13,
+      color: colors.textPrimary,
+      fontVariant: ["tabular-nums"],
+    },
+
+    todoPickerOverlay: {
+      flex: 1,
+      justifyContent: "center",
+      padding: 20,
+      backgroundColor: "rgba(0, 0, 0, 0.45)",
+    },
+
+    todoPickerCard: {
+      alignSelf: "center",
+      width: "100%",
+      maxWidth: 360,
+      padding: 16,
+      borderRadius: 16,
+      backgroundColor: colors.dialogSurface,
+    },
+
+    todoPickerActions: {
+      flexDirection: "row",
+      justifyContent: "flex-end",
+      gap: 8,
+    },
+
     todoAddButton: {
-      width: 46,
-      height: 46,
+      width: 48,
+      minHeight: 48,
       borderRadius: 14,
       alignItems: "center",
       justifyContent: "center",
@@ -1877,21 +2020,18 @@ function createStyles(colors: CalendarColors) {
       opacity: 0.65,
     },
 
-    dayNumberCircle: {
-      width: 31,
-      height: 31,
-      borderRadius: 16,
+    dayNumberContainer: {
+      width: 32,
+      height: 32,
+      flexShrink: 0,
       alignItems: "center",
       justifyContent: "center",
     },
 
-    selectedDayCircle: {
-      backgroundColor: colors.primary,
-    },
-
-    todayCircle: {
-      borderWidth: 1.5,
-      borderColor: colors.primary,
+    selectedDayMarker: {
+      ...StyleSheet.absoluteFill,
+      width: 32,
+      height: 32,
     },
 
     dayNumber: {
@@ -1905,9 +2045,8 @@ function createStyles(colors: CalendarColors) {
       fontWeight: "800",
     },
 
-    todayNumber: {
-      color: colors.primary,
-      fontWeight: "800",
+    dayOffNumber: {
+      color: colors.danger,
     },
 
     eventDots: {
@@ -1926,27 +2065,30 @@ function createStyles(colors: CalendarColors) {
     },
 
     legend: {
+      alignSelf: "stretch",
       flexDirection: "row",
-      flexWrap: "wrap",
-      gap: 13,
-      marginTop: 17,
-      marginBottom: 25,
-      paddingHorizontal: 3,
+      gap: 4,
+      marginTop: 10,
     },
 
     legendItem: {
+      flex: 1,
+      minWidth: 0,
       flexDirection: "row",
       alignItems: "center",
-      gap: 6,
+      justifyContent: "center",
+      gap: 4,
     },
 
     legendDot: {
       width: 8,
       height: 8,
+      flexShrink: 0,
       borderRadius: 4,
     },
 
     legendText: {
+      flexShrink: 1,
       fontSize: 11,
       color: colors.textSecondary,
     },

@@ -11,12 +11,13 @@ export function useManagerTeamDirectory() {
   const query = useQuery({
     queryKey: ["manager-team-members", employeeId],
 
-    queryFn: () => {
+    queryFn: async () => {
       if (!employeeId || !accessToken) {
         throw new Error("Employee information is unavailable.");
       }
 
-      return getManagerTeamMembers(accessToken);
+      const members = await getManagerTeamMembers(accessToken);
+      return members.filter((employee) => employee.id !== user?.employee?.id);
     },
 
     enabled: Boolean(employeeId && accessToken),

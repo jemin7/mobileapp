@@ -1,37 +1,46 @@
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
 
 import { useAuth } from "../auth/AuthProvider";
-import { getMyLoanAdvances, createMyLoanAdvance } from "../api/loan";
+import { useCursorList } from "./useCursorList";
+import { getLoanAdvancePage, createMyLoanAdvance } from "../api/loan";
 
 export function useMyLoanAdvances() {
-  const { accessToken, user } = useAuth();
+  const { user, accessToken } = useAuth();
   const employeeId = user?.employee?.id;
 
-  return useQuery({
-    queryKey: ["loan-advances", "mine", employeeId],
-    queryFn: () => {
-      if (!accessToken || !employeeId) {
-        throw new Error("An employee profile is required to load loan requests.");
-      }
-
-      return getMyLoanAdvances(employeeId, accessToken);
+  return useCursorList(
+    ["loan-advances", "mine", employeeId, "paged"],
+    Boolean(employeeId && accessToken),
+    (cursor, signal) => {
+      if (!employeeId || !accessToken) throw new Error("Please sign in to load requests.");
+      return getLoanAdvancePage(employeeId, accessToken, cursor, signal);
     },
-    enabled: Boolean(accessToken && user),
-  });
+  );
 }
 
 export function useCreateMyLoanAdvance() {
-  const { accessToken } = useAuth();
+  const { accessToken, user } = useAuth();
+  const employeeId = user?.employee?.id;
   const queryClient = useQueryClient();
 
   return useMutation({
-    mutationFn: (data: { advanceAmount: string; reason: string }) =>
-      createMyLoanAdvance(data, accessToken),
+    mutationFn: async (data: { advanceAmount: string; subject: string; reason: string }) => {
+      if (!accessToken || !employeeId) {
+        throw new Error("An employee profile is required to submit a loan request.");
+      }
 
-    onSuccess: () => {
-      queryClient.invalidateQueries({
-        queryKey: ["loan-advances", "mine"],
-      });
+      return createMyLoanAdvance(
+        {
+          ...data,
+          manageEmployeeID: employeeId,
+        },
+        accessToken,
+      );
     },
+
+    onSuccess: (_request, _data) =>
+      queryClient.invalidateQueries({
+        queryKey: ["loan-advances", "mine", employeeId],
+      }),
   });
 }

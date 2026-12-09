@@ -9,7 +9,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useTheme } from "../theme/ThemeProvider";
 
 type TabConfig = {
-  name: "chat" | "attendance" | "index" | "holidays" | "leave";
+  name: "attendance" | "index" | "holidays" | "leave";
   label: string;
   icon: keyof typeof Ionicons.glyphMap;
   activeIcon: keyof typeof Ionicons.glyphMap;
@@ -17,10 +17,10 @@ type TabConfig = {
 
 const TAB_CONFIG: TabConfig[] = [
   {
-    name: "chat",
-    label: "Chat",
-    icon: "chatbubbles-outline",
-    activeIcon: "chatbubbles",
+    name: "index",
+    label: "Home",
+    icon: "home-outline",
+    activeIcon: "home",
   },
   {
     name: "attendance",
@@ -28,13 +28,6 @@ const TAB_CONFIG: TabConfig[] = [
     icon: "time-outline",
     activeIcon: "time",
   },
-  {
-    name: "index",
-    label: "Home",
-    icon: "home-outline",
-    activeIcon: "home",
-  },
-
   {
     name: "leave",
     label: "Leave",
@@ -92,6 +85,9 @@ export default function CustomTabBar({
 
         const isFocused = state.index === routeIndex;
         const options = descriptors[route.key]?.options;
+        const badgeCount = options?.tabBarBadge;
+        const showBadge = typeof badgeCount === "number" && badgeCount > 0;
+        const accessibilityLabel = options?.tabBarAccessibilityLabel ?? tab.label;
 
         const onPress = () => {
           const event = emitter.emit({
@@ -130,7 +126,9 @@ export default function CustomTabBar({
             style={({ pressed }) => [styles.tab, pressed && styles.pressed]}
             accessibilityRole="tab"
             accessibilityState={{ selected: isFocused }}
-            accessibilityLabel={options?.tabBarAccessibilityLabel ?? tab.label}
+            accessibilityLabel={
+              showBadge ? `${accessibilityLabel}, ${badgeCount} unread messages` : accessibilityLabel
+            }
           >
             {isFocused && tab.name === "index" ? (
               <View style={styles.homeButton}>
@@ -141,11 +139,20 @@ export default function CustomTabBar({
                 />
               </View>
             ) : (
-              <Ionicons
-                name={isFocused ? tab.activeIcon : tab.icon}
-                size={22}
-                color={isFocused ? colors.primary : colors.textMuted}
-              />
+              <View style={styles.tabIcon}>
+                <Ionicons
+                  name={isFocused ? tab.activeIcon : tab.icon}
+                  size={22}
+                  color={isFocused ? colors.primary : colors.textMuted}
+                />
+                {showBadge && (
+                  <View style={styles.tabBadge}>
+                    <Text style={styles.tabBadgeText} numberOfLines={1}>
+                      {badgeCount > 99 ? "99+" : badgeCount}
+                    </Text>
+                  </View>
+                )}
+              </View>
             )}
 
             <Text
@@ -166,6 +173,7 @@ function createStyles(
     surface: string;
     textMuted: string;
     primary: string;
+    danger: string;
     border: string;
     white: string;
   },
@@ -194,6 +202,29 @@ function createStyles(
       alignItems: "center",
       justifyContent: "center",
       gap: 4,
+    },
+
+    tabIcon: {
+      position: "relative",
+    },
+
+    tabBadge: {
+      position: "absolute",
+      top: -6,
+      left: 13,
+      minWidth: 17,
+      minHeight: 17,
+      paddingHorizontal: 4,
+      borderRadius: 9,
+      alignItems: "center",
+      justifyContent: "center",
+      backgroundColor: colors.danger,
+    },
+
+    tabBadgeText: {
+      fontSize: 9,
+      fontWeight: "800",
+      color: colors.white,
     },
 
     label: {

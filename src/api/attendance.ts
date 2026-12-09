@@ -1,4 +1,49 @@
-import { apiRequest } from "./client";
+import { ApiError, apiRequest, apiUploadFile } from "./client";
+
+const ATTENDANCE_SELFCARE_FIELDS = [
+  "mobileAttendanceEnabled",
+  "enableAttBranchOnly",
+  "enableAttCheckOutBranch",
+  "photoPunchEnabled",
+  "pwaShowLeaveBalance",
+  "pwaShowReimbursement",
+  "pwaShowLoanAdvances",
+  "allowCreateTaskOnMobile",
+  "allowCreateSiteVisitTask",
+  "siteVisitPhotoRequired",
+] as const;
+
+export type AttendanceSelfcare = Partial<Record<(typeof ATTENDANCE_SELFCARE_FIELDS)[number], boolean>>;
+
+export async function getAttendanceSelfcare(employeeId: number, token: string, signal?: AbortSignal) {
+  const employee = await apiRequest<AttendanceSelfcare & {
+    id: number;
+    attendanceSelfcare?: AttendanceSelfcare | null;
+  }>(`/manage-emp/${employeeId}`, { token, signal, cache: "no-store" });
+
+  if (employee?.id !== employeeId) throw new Error("The attendance profile could not be verified.");
+
+  const settings: AttendanceSelfcare = {};
+  for (const key of ATTENDANCE_SELFCARE_FIELDS) {
+    const value = employee.attendanceSelfcare?.[key] ?? employee[key];
+    if (typeof value === "boolean") settings[key] = value;
+  }
+
+  return settings;
+}
+
+export async function uploadAttendancePhoto(
+  file: { uri: string; fileName?: string | null; mimeType?: string | null },
+  token: string,
+) {
+  const result = await apiUploadFile<{ url?: string }>("/files/upload", file.uri, {
+    token,
+    fileName: file.fileName || "attendance-selfie.jpg",
+    mimeType: file.mimeType || "image/jpeg",
+  });
+  if (!result?.url?.trim()) throw new Error("The server did not return an attendance photo URL.");
+  return result.url;
+}
 
 export type AttendancePunch = {
   id: number;
@@ -13,7 +58,14 @@ export type AttendancePunch = {
   longitude?: number | null;
 };
 
-export type TodayAttendance = {
+export type AttendanceSession = {
+  canCheckIn?: boolean;
+  canCheckOut?: boolean;
+  openSessionExpiresAt?: string | null;
+  openCheckInClientEventId?: string | null;
+};
+
+export type TodayAttendance = AttendanceSession & {
   date: string;
 
   status: "CHECKED_IN" | "CHECKED_OUT" | "ABSENT" | "NOT_MARKED";
@@ -21,6 +73,8 @@ export type TodayAttendance = {
   isCheckedIn: boolean;
   isCheckedOut: boolean;
   isAbsentToday: boolean;
+  mobileAttendanceEnabled?: boolean;
+  photoPunchEnabled?: boolean;
 
   checkIn: AttendancePunch | null;
   checkOut: AttendancePunch | null;
@@ -42,7 +96,8 @@ export type AttendanceHistoryItem = {
 
   date: string;
 
-  status: "PRESENT" | "ABSENT" | "HALF_DAY" | "HOLIDAY";
+  status: string;
+  statusLabel: string;
 
   checkIn: string | null;
   checkOut: string | null;
@@ -93,10 +148,12 @@ function normalizeAttendancePunch(
 export async function getTodayAttendance(
   token: string,
 ): Promise<TodayAttendance> {
-  const response = await apiRequest<{
+  const response = await apiRequest<AttendanceSession & {
     isCheckedIn: boolean;
     isCheckedOut: boolean;
     isAbsentToday: boolean;
+    mobileAttendanceEnabled?: boolean;
+    photoPunchEnabled?: boolean;
     checkIn: BackendAttendancePunch | null;
     checkOut: BackendAttendancePunch | null;
     workMinutes: number;
@@ -106,12 +163,7 @@ export async function getTodayAttendance(
   const workMinutes = response.workMinutes ?? 0;
   const breakMinutes = response.breakMinutes ?? 0;
 
-  const now = new Date();
-  const date = [
-    now.getFullYear(),
-    String(now.getMonth() + 1).padStart(2, "0"),
-    String(now.getDate()).padStart(2, "0"),
-  ].join("-");
+  const date = new Date(Date.now() + (5 * 60 + 30) * 60_000).toISOString().slice(0, 10);
 
   return {
     date,
@@ -125,6 +177,12 @@ export async function getTodayAttendance(
     isCheckedIn: response.isCheckedIn,
     isCheckedOut: response.isCheckedOut,
     isAbsentToday: response.isAbsentToday,
+    mobileAttendanceEnabled: response.mobileAttendanceEnabled,
+    photoPunchEnabled: response.photoPunchEnabled,
+    canCheckIn: response.canCheckIn,
+    canCheckOut: response.canCheckOut,
+    openSessionExpiresAt: response.openSessionExpiresAt,
+    openCheckInClientEventId: response.openCheckInClientEventId,
     checkIn: normalizeAttendancePunch(response.checkIn),
     checkOut: normalizeAttendancePunch(response.checkOut),
     breakIn: null,
@@ -225,11 +283,22 @@ export async function getAttendanceHistory(
   from: string,
   to: string,
   token: string,
+  options?: { fetchThrough?: string; signal?: AbortSignal },
 ): Promise<AttendanceHistoryItem[]> {
-  const records = await apiRequest<BackendAttendanceRecord[]>(
-    `/api/mobile/v1/attendance/my?from=${encodeURIComponent(getPreviousAttendanceDateKey(from))}&to=${encodeURIComponent(to)}`,
-    { token },
-  );
+  const signal = options?.signal;
+  const [records, policyStatuses] = await Promise.all([
+    apiRequest<BackendAttendanceRecord[]>(
+      `/api/mobile/v1/attendance/my?from=${encodeURIComponent(getPreviousAttendanceDateKey(from))}&to=${encodeURIComponent(options?.fetchThrough ?? to)}`,
+      { token, signal },
+    ),
+    apiRequest<Record<string, { type: string; label: string }>>(
+      `/api/mobile/v1/attendance/policy-statuses?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`,
+      { token, signal },
+    ).catch((error: unknown) => {
+      if (error instanceof ApiError && [404, 405].includes(error.status)) return null;
+      throw error;
+    }),
+  ]);
 
   const sortedRecords = [...records].sort(
     (a, b) =>
@@ -370,7 +439,8 @@ export async function getAttendanceHistory(
       return {
         id: checkIn?.id ?? sorted[0].id,
         date: dateKey,
-        status: "PRESENT",
+        status: policyStatuses?.[dateKey]?.type || "RECORDED",
+        statusLabel: policyStatuses?.[dateKey]?.label || "Punch recorded",
         checkIn: formatAttendancePunchTime(checkIn?.checkinTime),
         checkOut: formatAttendancePunchTime(checkOut?.checkinTime),
         breakIn: formatAttendancePunchTime(breakIn?.checkinTime),
@@ -409,19 +479,15 @@ export async function punchAttendance(
   data: PunchAttendanceRequest,
   token: string,
 ): Promise<AttendancePunch> {
-  if (data.latitude == null || data.longitude == null) {
-    throw new Error("Location is required for attendance.");
+  if ((data.latitude == null) !== (data.longitude == null)) {
+    throw new Error("Both attendance coordinates are required when using location.");
   }
 
   const response = await apiRequest<BackendAttendancePunch>(
     "/api/mobile/v1/attendance/punch",
     {
       method: "POST",
-      body: JSON.stringify({
-        ...data,
-        latitude: data.latitude,
-        longitude: data.longitude,
-      }),
+      body: JSON.stringify(data),
       token,
     },
   );

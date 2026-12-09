@@ -2,6 +2,7 @@
 import * as Print from "expo-print";
 import * as FileSystem from "expo-file-system/legacy";
 import * as Sharing from "expo-sharing";
+import { saveFileToPublicDownloads } from "../../modules/hrms-download-manager/src";
 import { File } from "expo-file-system";
 import { Platform } from "react-native";
 import * as IntentLauncher from "expo-intent-launcher";
@@ -438,6 +439,11 @@ export async function downloadPayslipPdf(
   fileName: string,
 ): Promise<"saved" | "shared" | "cancelled"> {
   if (Platform.OS === "android") {
+    if (Number(Platform.Version) >= 29) {
+      await saveFileToPublicDownloads(uri, fileName, "application/pdf");
+      return "saved";
+    }
+
     const permission =
       await FileSystem.StorageAccessFramework.requestDirectoryPermissionsAsync();
 

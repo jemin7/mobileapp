@@ -1,4 +1,12 @@
-import { apiRequest } from "./client";
+import { ApiError, apiRequest } from "./client";
+import { readCursorPage } from "./cursorPage";
+
+export class LeaveSubmissionUnconfirmedError extends Error {
+  constructor() {
+    super("Check your leave history before submitting again. Your request may already have been saved.");
+    this.name = "LeaveSubmissionUnconfirmedError";
+  }
+}
 
 export type LeaveStatus =
   | "Pending"
@@ -34,7 +42,9 @@ export type LeaveBalance = Record<string, unknown> & {
 
 type RawLeaveApplication = {
   id: number;
+  manageEmployeeID: number;
   appliedLeaveType: string;
+  subject?: string | null;
   fromDate: string;
   toDate: string;
   purpose?: string | null;
@@ -43,16 +53,11 @@ type RawLeaveApplication = {
 };
 
 export type CreateLeaveRequest = {
-  serviceProviderID?: number | null;
-  companyID: number;
-  branchesID: number;
-  manageEmployeeID: number;
+  subject: string;
   appliedLeaveType: string;
   fromDate: string;
   toDate: string;
   purpose: string;
-  dayStatuses: string | unknown[];
-  status?: "Pending";
 };
 
 function formatDateForDisplay(value: string) {
@@ -94,10 +99,10 @@ function parseDateOnly(value: string) {
   return new Date(year, month - 1, day);
 }
 
-function mapLeaveRequest(item: RawLeaveApplication): LeaveRequest {
+export function mapLeaveRequest(item: RawLeaveApplication): LeaveRequest {
   return {
     id: item.id,
-    type: item.appliedLeaveType,
+    type: item.appliedLeaveType || "Leave",
     fromDate: formatDateForDisplay(item.fromDate),
     toDate: formatDateForDisplay(item.toDate),
     fromDateKey: item.fromDate.slice(0, 10),
@@ -107,6 +112,32 @@ function mapLeaveRequest(item: RawLeaveApplication): LeaveRequest {
     status: normalizeLeaveStatus(item.status),
     purpose: item.purpose ?? null,
   };
+}
+
+export function formatLeaveType(type: string) {
+  const normalized = type.trim().toLowerCase();
+
+  switch (normalized) {
+    case "sick":
+      return "Sick Leave";
+    case "casual":
+      return "Casual Leave";
+    case "shortleave":
+      return "Short Leave";
+    case "lop":
+      return "Loss of Pay";
+    case "privileged":
+      return "Privileged Leave";
+    case "compoff":
+    case "comp off":
+      return "Comp Off";
+    case "mtl":
+      return "Maternity Leave";
+    case "ptl":
+      return "Paternity Leave";
+    default:
+      return type;
+  }
 }
 
 function normalizeLeaveStatus(value: string): LeaveStatus {
@@ -125,6 +156,25 @@ function normalizeLeaveStatus(value: string): LeaveStatus {
     : "Pending";
 }
 
+export async function getLeaveRequestPage(
+  employeeId: number,
+  token: string,
+  cursor: string | null,
+  signal: AbortSignal,
+) {
+  const params = new URLSearchParams({ scope: "self", limit: "10" });
+  if (cursor) params.set("cursor", cursor);
+  const response = await apiRequest<unknown>(`/leave-application/employee/${employeeId}?${params}`, {
+    token, signal, cache: "no-store",
+  });
+  const page = readCursorPage<RawLeaveApplication>(response);
+
+  return {
+    ...page,
+    items: page.items.filter((item) => item.manageEmployeeID === employeeId).map(mapLeaveRequest),
+  };
+}
+
 export async function getLeaveRequests(
   employeeId: number,
   token: string | null,
@@ -140,9 +190,38 @@ export async function getLeaveRequests(
   return response.map(mapLeaveRequest);
 }
 
+type Policy = {
+  sickLeaveCount?: number | string | null;
+  casualLeaveCount?: number | string | null;
+  maternityLeaveCount?: number | string | null;
+  paternityLeaveCount?: number | string | null;
+};
+
+type EmployeePolicyResponse = {
+  leavePolicy?: Policy | null;
+  empLeavePolicy?: {
+    effectFrom?: string | null;
+    leavePolicy?: Policy | null;
+  }[];
+};
+
+export async function getEmployeeLeavePolicy(employeeId: number, token: string | null): Promise<Policy> {
+  const employee = await apiRequest<EmployeePolicyResponse>(`/manage-emp/${employeeId}`, { token });
+  return (
+    employee.leavePolicy ??
+    [...(employee.empLeavePolicy ?? [])].sort(
+      (a, b) =>
+        new Date(b.effectFrom ?? 0).getTime() -
+        new Date(a.effectFrom ?? 0).getTime(),
+    )[0]?.leavePolicy ??
+    {}
+  );
+}
+
 export async function getLeaveBalance(
   employeeId: number,
   token: string | null,
+  loadPolicy = () => getEmployeeLeavePolicy(employeeId, token),
 ): Promise<LeaveBalance> {
   type UsageRecord = {
     sickUsed?: number | string | null;
@@ -153,28 +232,11 @@ export async function getLeaveBalance(
     paternityUsed?: number | string | null;
   };
 
-  type Policy = {
-    sickLeaveCount?: number | string | null;
-    casualLeaveCount?: number | string | null;
-    maternityLeaveCount?: number | string | null;
-    paternityLeaveCount?: number | string | null;
-  };
-
-  type EmployeePolicyResponse = {
-    leavePolicy?: Policy | null;
-    empLeavePolicy?: {
-      effectFrom?: string | null;
-      leavePolicy?: Policy | null;
-    }[];
-  };
-
-  const [usage, employee, privilegedResponse] = await Promise.all([
+  const [usage, policy, privilegedResponse] = await Promise.all([
     apiRequest<UsageRecord>(`/emp-leave-balance/employee/${employeeId}`, {
       token,
     }),
-    apiRequest<EmployeePolicyResponse>(`/manage-emp/${employeeId}`, {
-      token,
-    }),
+    loadPolicy(),
     apiRequest<{ balance?: number | string | null }>(
       `/privileged-leave/balance/${employeeId}`,
       {
@@ -182,15 +244,6 @@ export async function getLeaveBalance(
       },
     ).catch(() => null),
   ]);
-
-  const policy =
-    employee.leavePolicy ??
-    [...(employee.empLeavePolicy ?? [])].sort(
-      (a, b) =>
-        new Date(b.effectFrom ?? 0).getTime() -
-        new Date(a.effectFrom ?? 0).getTime(),
-    )[0]?.leavePolicy ??
-    {};
 
   const numberValue = (value: unknown): number => {
     const number = Number(value);
@@ -241,14 +294,50 @@ export async function getLeaveRequest(id: number, token: string | null) {
 }
 
 export async function createLeaveRequest(
+  employeeId: number,
   data: CreateLeaveRequest,
-  token: string | null,
+  token: string,
 ) {
-  return apiRequest<RawLeaveApplication>("/leave-application", {
+  const employee = await apiRequest<{
+    id: number;
+    companyID?: number | null;
+    branchesID?: number | null;
+    serviceProviderID?: number | null;
+  }>(`/manage-emp/${employeeId}`, { token });
+
+  const companyID = employee?.companyID;
+  const branchesID = employee?.branchesID;
+  if (
+    employee?.id !== employeeId ||
+    !companyID || !Number.isSafeInteger(companyID) || companyID < 1 ||
+    !branchesID || !Number.isSafeInteger(branchesID) || branchesID < 1
+  ) {
+    throw new Error("Your current employee company or branch could not be verified.");
+  }
+
+  const request = await apiRequest<RawLeaveApplication>("/leave-application", {
     method: "POST",
     token,
-    body: JSON.stringify(data),
+    body: JSON.stringify({
+      ...data,
+      manageEmployeeID: employeeId,
+      companyID,
+      branchesID,
+      serviceProviderID: employee.serviceProviderID ?? undefined,
+      status: "Pending",
+    }),
+  }).catch((error: unknown) => {
+    if (error instanceof ApiError && error.status >= 400 && error.status < 500 && error.status !== 408) {
+      throw error;
+    }
+    throw new LeaveSubmissionUnconfirmedError();
   });
+
+  if (!Number.isSafeInteger(request?.id) || request.id < 1 || request.manageEmployeeID !== employeeId) {
+    throw new LeaveSubmissionUnconfirmedError();
+  }
+
+  return request;
 }
 
 export async function revokeLeaveRequest(

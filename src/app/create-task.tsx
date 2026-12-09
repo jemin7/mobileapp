@@ -2,7 +2,7 @@
 import DateTimePicker from "@react-native-community/datetimepicker";
 import { Ionicons } from "@expo/vector-icons";
 import { useRouter } from "expo-router";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   ActivityIndicator,
   Alert,
@@ -12,6 +12,7 @@ import {
   Platform,
   Pressable,
   ScrollView,
+  type ScrollViewInstance,
   StyleSheet,
   View,
 } from "react-native";
@@ -24,10 +25,13 @@ import { SafeAreaView } from "react-native-safe-area-context";
 
 import {
   useCreateTask,
+  useSiteVisitTaskTags,
+  useTaskCreationPermissions,
   useTaskCustomers,
   useTaskCustomerSites,
 } from "../hooks/useTasks";
 import { ApiError } from "../api/client";
+import type { TaskProjectContact } from "../api/tasks";
 import { useManagerScope } from "../hooks/useManagerScope";
 import { useTheme } from "../theme/ThemeProvider";
 
@@ -35,6 +39,15 @@ type Priority = "Low" | "Medium" | "High" | "Urgent";
 type PickerMode = "date" | "time" | null;
 type TaskType = "Internal Task" | "Site Visit";
 type SelectionModal = "customer" | "site" | null;
+
+type ContactDraft = Required<TaskProjectContact> & { rowId: number };
+
+const CONTACT_FIELDS = [
+  { key: "contactName", label: "Contact name", keyboardType: "default" },
+  { key: "contactNumber", label: "Phone number", keyboardType: "phone-pad" },
+  { key: "contactEmail", label: "Email (optional)", keyboardType: "email-address" },
+  { key: "designation", label: "Designation (optional)", keyboardType: "default" },
+] as const;
 
 const PRIORITIES: Priority[] = ["Low", "Medium", "High", "Urgent"];
 function formatDate(date: Date) {
@@ -81,6 +94,7 @@ export default function CreateTaskScreen() {
   } = useManagerScope();
 
   const createMutation = useCreateTask();
+  const { canCreate, canCreateInternal, canCreateSiteVisit, isLoading: isLoadingPermissions } = useTaskCreationPermissions(hasReportees);
 
   const reportees = managerScope?.reportees ?? [];
 
@@ -89,13 +103,33 @@ export default function CreateTaskScreen() {
   const [priority, setPriority] = useState<Priority>("Medium");
   const [selectedEmployeeIds, setSelectedEmployeeIds] = useState<number[]>([]);
   const [employeeSearch, setEmployeeSearch] = useState("");
+  const formScrollRef = useRef<ScrollViewInstance>(null);
+  const assigneeSectionOffset = useRef(0);
+  const isEmployeeSearchFocused = useRef(false);
+
+  const scrollToEmployeeSearch = useCallback(() => {
+    if (!isEmployeeSearchFocused.current) return;
+    formScrollRef.current?.scrollTo({
+      y: Math.max(0, assigneeSectionOffset.current - 12),
+      animated: true,
+    });
+  }, []);
   const [isKeyboardVisible, setIsKeyboardVisible] = useState(false);
   const [activePicker, setActivePicker] = useState<PickerMode>(null);
-  const [taskType, setTaskType] = useState<TaskType>("Internal Task");
+  const [selectedTaskType, setTaskType] = useState<TaskType>("Internal Task");
+  const taskTypes: TaskType[] = [];
+  if (canCreateInternal) taskTypes.push("Internal Task");
+  if (canCreateSiteVisit) taskTypes.push("Site Visit");
+  const taskType = taskTypes.includes(selectedTaskType) ? selectedTaskType : taskTypes[0];
   const [selectedCustomerID, setSelectedCustomerID] = useState<number | null>(
     null,
   );
   const [selectedSiteID, setSelectedSiteID] = useState<number | null>(null);
+  const [selectedTagIds, setSelectedTagIds] = useState<number[]>([]);
+  const [contacts, setContacts] = useState<ContactDraft[]>([]);
+  const nextContactId = useRef(0);
+  const isSiteVisit = taskType === "Site Visit";
+  const tagQuery = useSiteVisitTaskTags(isSiteVisit);
   const [activeSelection, setActiveSelection] = useState<SelectionModal>(null);
   const [selectionSearch, setSelectionSearch] = useState("");
 
@@ -130,16 +164,13 @@ export default function CreateTaskScreen() {
 
   const normalizedEmployeeSearch = employeeSearch.trim().toLowerCase();
 
-  const filteredReportees = reportees.filter((employee) => {
-    const name = getEmployeeName(employee).toLowerCase();
-    const employeeCode = (employee.employeeID ?? "").toLowerCase();
-
-    return (
-      !normalizedEmployeeSearch ||
-      name.includes(normalizedEmployeeSearch) ||
-      employeeCode.includes(normalizedEmployeeSearch)
-    );
-  });
+  const filteredReportees = normalizedEmployeeSearch
+    ? reportees.filter((employee) => {
+        const name = getEmployeeName(employee).toLowerCase();
+        const employeeCode = (employee.employeeID ?? "").toLowerCase();
+        return name.includes(normalizedEmployeeSearch) || employeeCode.includes(normalizedEmployeeSearch);
+      })
+    : [];
 
   const styles = createStyles(colors);
 
@@ -154,15 +185,20 @@ export default function CreateTaskScreen() {
       setIsKeyboardVisible(true);
     });
 
+    const resizeListener = Keyboard.addListener("keyboardDidShow", () => {
+      requestAnimationFrame(scrollToEmployeeSearch);
+    });
+
     const hideListener = Keyboard.addListener(hideEvent, () => {
       setIsKeyboardVisible(false);
     });
 
     return () => {
       showListener.remove();
+      resizeListener.remove();
       hideListener.remove();
     };
-  }, []);
+  }, [scrollToEmployeeSearch]);
 
   const handleBack = () => {
     if (router.canGoBack()) {
@@ -207,7 +243,7 @@ export default function CreateTaskScreen() {
   };
 
   const handleSubmit = async () => {
-    if (createMutation.isPending) return;
+    if (createMutation.isPending || !canCreate) return;
 
     if (!taskName.trim()) {
       Alert.alert("Task name required", "Enter a name for this task.");
@@ -238,6 +274,22 @@ export default function CreateTaskScreen() {
       return;
     }
 
+    const taskContacts = isSiteVisit
+      ? contacts.map(({ contactName, contactNumber, contactEmail, designation }) => ({
+          contactName: contactName.trim(),
+          contactNumber: contactNumber.trim(),
+          contactEmail: contactEmail.trim() || undefined,
+          designation: designation.trim() || undefined,
+        })).filter((contact) =>
+          contact.contactName || contact.contactNumber || contact.contactEmail || contact.designation,
+        )
+      : [];
+
+    if (taskContacts.some((contact) => !contact.contactName || !contact.contactNumber)) {
+      Alert.alert("Incomplete contact", "Enter a name and phone number for each task contact.");
+      return;
+    }
+
     try {
       await createMutation.mutateAsync({
         taskType: taskType === "Site Visit" ? "Site Visit" : "General",
@@ -252,6 +304,8 @@ export default function CreateTaskScreen() {
         priority,
         dueAt: dueAt.toISOString(),
         assignedEmployeeIds: selectedEmployeeIds,
+        tagIds: isSiteVisit && selectedTagIds.length ? selectedTagIds : undefined,
+        contacts: taskContacts.length ? taskContacts : undefined,
       });
 
       Alert.alert(
@@ -299,7 +353,7 @@ export default function CreateTaskScreen() {
           </View>
         </View>
 
-        {isScopeLoading ? (
+        {isScopeLoading || isLoadingPermissions ? (
           <LoadingSkeleton label="Loading the task form" variant="details" style={{ paddingHorizontal: 18 }} />
         ) : isScopeError ? (
           <View style={styles.stateContainer}>
@@ -319,16 +373,16 @@ export default function CreateTaskScreen() {
               <Text style={styles.retryButtonText}>Try again</Text>
             </Pressable>
           </View>
-        ) : !hasReportees ? (
+        ) : !canCreate ? (
           <View style={styles.stateContainer}>
             <Ionicons
               name="people-outline"
               size={38}
               color={colors.textMuted}
             />
-            <Text style={styles.stateTitle}>No team members found</Text>
+            <Text style={styles.stateTitle}>Task creation unavailable</Text>
             <Text style={styles.stateText}>
-              Task creation is available to managers with reportees.
+              Your account does not have access to create tasks here.
             </Text>
             <Pressable onPress={handleBack} style={styles.retryButton}>
               <Text style={styles.retryButtonText}>Go back</Text>
@@ -337,6 +391,7 @@ export default function CreateTaskScreen() {
         ) : (
           <>
             <ScrollView
+              ref={formScrollRef}
               style={styles.formScroll}
               showsVerticalScrollIndicator={false}
               keyboardShouldPersistTaps="handled"
@@ -346,7 +401,7 @@ export default function CreateTaskScreen() {
                 <Text style={styles.sectionTitle}>Task type *</Text>
 
                 <View style={styles.taskTypeRow}>
-                  {(["Internal Task", "Site Visit"] as TaskType[]).map(
+                  {taskTypes.map(
                     (item) => {
                       const selected = taskType === item;
 
@@ -426,6 +481,104 @@ export default function CreateTaskScreen() {
                     />
                   </Pressable>
                 </View>
+              )}
+
+              {isSiteVisit && (
+                <>
+                  <View style={styles.section}>
+                    <Text accessibilityRole="header" style={styles.sectionTitle}>Tags</Text>
+                    {tagQuery.isLoading ? (
+                      <ActivityIndicator color={colors.primary} accessibilityLabel="Loading tags" />
+                    ) : tagQuery.isError && !tagQuery.data ? (
+                      <Pressable
+                        accessibilityRole="button"
+                        onPress={() => void tagQuery.refetch()}
+                        style={styles.selectionField}
+                      >
+                        <Text style={styles.selectionValue}>Couldn’t load tags. Try again.</Text>
+                        <Ionicons name="refresh-outline" size={18} color={colors.primary} />
+                      </Pressable>
+                    ) : !tagQuery.data?.length ? (
+                      <Text style={styles.fieldLabel}>No Site Visit tags available</Text>
+                    ) : (
+                      tagQuery.data.map((tag) => {
+                        const selected = selectedTagIds.includes(tag.id);
+                        return (
+                          <Pressable
+                            key={tag.id}
+                            accessibilityRole="checkbox"
+                            accessibilityState={{ checked: selected }}
+                            onPress={() => setSelectedTagIds((ids) =>
+                              ids.includes(tag.id) ? ids.filter((id) => id !== tag.id) : [...ids, tag.id],
+                            )}
+                            style={styles.selectionField}
+                          >
+                            <Text style={styles.selectionValue}>{tag.name}</Text>
+                            <Ionicons
+                              name={selected ? "checkbox" : "square-outline"}
+                              size={20}
+                              color={selected ? colors.primary : colors.textMuted}
+                            />
+                          </Pressable>
+                        );
+                      })
+                    )}
+                  </View>
+
+                  <View style={styles.section}>
+                    <Text accessibilityRole="header" style={styles.sectionTitle}>Task Contacts</Text>
+                    {contacts.map((contact, index) => (
+                      <View key={contact.rowId} style={styles.contactFields}>
+                        <View style={styles.contactHeader}>
+                          <Text style={styles.fieldLabel}>Contact {index + 1}</Text>
+                          <Pressable
+                            accessibilityRole="button"
+                            accessibilityLabel={`Remove contact ${index + 1}`}
+                            hitSlop={8}
+                            onPress={() => setContacts((rows) =>
+                              rows.filter((row) => row.rowId !== contact.rowId),
+                            )}
+                            style={styles.removeContactButton}
+                          >
+                            <Ionicons name="trash-outline" size={20} color={colors.danger} />
+                          </Pressable>
+                        </View>
+                        {CONTACT_FIELDS.map(({ key, label, keyboardType }) => (
+                          <TextInput
+                            key={key}
+                            accessibilityLabel={label}
+                            value={contact[key]}
+                            onChangeText={(value) => setContacts((rows) =>
+                              rows.map((row) => row.rowId === contact.rowId ? { ...row, [key]: value } : row),
+                            )}
+                            placeholder={label}
+                            placeholderTextColor={colors.textMuted}
+                            keyboardType={keyboardType}
+                            autoCapitalize={key === "contactEmail" ? "none" : "words"}
+                            style={styles.input}
+                          />
+                        ))}
+                      </View>
+                    ))}
+                    <Pressable
+                      accessibilityRole="button"
+                      style={styles.selectionField}
+                      onPress={() => {
+                        const rowId = nextContactId.current++;
+                        setContacts((rows) => [...rows, {
+                          rowId,
+                          contactName: "",
+                          contactNumber: "",
+                          contactEmail: "",
+                          designation: "",
+                        }]);
+                      }}
+                    >
+                      <Text style={styles.selectionValue}>Add contact</Text>
+                      <Ionicons name="add-outline" size={22} color={colors.primary} />
+                    </Pressable>
+                  </View>
+                </>
               )}
 
               <View style={styles.section}>
@@ -565,7 +718,12 @@ export default function CreateTaskScreen() {
                 </View>
               </View>
 
-              <View style={styles.section}>
+              <View
+                style={styles.section}
+                onLayout={({ nativeEvent }) => {
+                  assigneeSectionOffset.current = nativeEvent.layout.y;
+                }}
+              >
                 <View style={styles.assigneeHeader}>
                   <View style={styles.assigneeTitleWrap}>
                     <Text style={styles.sectionTitle}>Assign employees *</Text>
@@ -587,6 +745,13 @@ export default function CreateTaskScreen() {
                   <TextInput
                     value={employeeSearch}
                     onChangeText={setEmployeeSearch}
+                    onFocus={() => {
+                      isEmployeeSearchFocused.current = true;
+                      requestAnimationFrame(scrollToEmployeeSearch);
+                    }}
+                    onBlur={() => {
+                      isEmployeeSearchFocused.current = false;
+                    }}
                     placeholder="Search employee name or ID"
                     placeholderTextColor={colors.textMuted}
                     style={styles.employeeSearchInput}
@@ -657,11 +822,11 @@ export default function CreateTaskScreen() {
                   );
                 })}
 
-                {filteredReportees.length === 0 && (
+                {normalizedEmployeeSearch && filteredReportees.length === 0 ? (
                   <Text style={styles.noEmployeesText}>
                     No employees match your search.
                   </Text>
-                )}
+                ) : null}
               </View>
             </ScrollView>
 
@@ -901,6 +1066,7 @@ export default function CreateTaskScreen() {
 function createStyles(colors: {
   background: string;
   surface: string;
+  dialogSurface: string;
   surfaceSecondary: string;
   textPrimary: string;
   textSecondary: string;
@@ -1008,7 +1174,7 @@ function createStyles(colors: {
       paddingBottom: 28,
       borderTopLeftRadius: 25,
       borderTopRightRadius: 25,
-      backgroundColor: colors.surface,
+      backgroundColor: colors.dialogSurface,
     },
     selectionList: {
       maxHeight: 400,
@@ -1044,6 +1210,21 @@ function createStyles(colors: {
       textAlign: "center",
       fontSize: 13,
       color: colors.textMuted,
+    },
+    contactFields: {
+      gap: 8,
+      marginBottom: 12,
+    },
+    contactHeader: {
+      flexDirection: "row",
+      alignItems: "center",
+      justifyContent: "space-between",
+    },
+    removeContactButton: {
+      minWidth: 44,
+      minHeight: 44,
+      alignItems: "center",
+      justifyContent: "center",
     },
     selectionField: {
       minHeight: 52,
@@ -1321,7 +1502,7 @@ function createStyles(colors: {
       paddingBottom: 28,
       borderTopLeftRadius: 25,
       borderTopRightRadius: 25,
-      backgroundColor: colors.surface,
+      backgroundColor: colors.dialogSurface,
     },
     pickerHeader: {
       flexDirection: "row",

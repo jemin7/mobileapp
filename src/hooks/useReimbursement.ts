@@ -1,23 +1,26 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
 import { useAuth } from "../auth/AuthProvider";
+import { useCursorList } from "./useCursorList";
+import { useRequestPlanCheck } from "./useCompanySubscription";
 import {
   approveReimbursement,
   approveReimbursementItem,
   createReimbursement,
   deleteReimbursement,
   getReimbursement,
-  getReimbursements,
+  getReimbursementPage,
   markReimbursementPaid,
   rejectReimbursementItem,
   updateReimbursement,
+  verifyReimbursementReceipts,
   type CreateReimbursementRequest,
   type ReimbursementItemDecision,
   type UpdateReimbursementRequest,
 } from "../api/reimbursement";
 
 function getEmployeeId(user: ReturnType<typeof useAuth>["user"]) {
-  const employeeId = user?.employee?.id ?? user?.id;
+  const employeeId = user?.employee?.id;
   return typeof employeeId === "number" ? employeeId : undefined;
 }
 
@@ -25,11 +28,14 @@ export function useReimbursements() {
   const { user, accessToken } = useAuth();
   const employeeId = getEmployeeId(user);
 
-  return useQuery({
-    queryKey: ["reimbursement", "list", employeeId],
-    queryFn: () => getReimbursements(employeeId!, accessToken),
-    enabled: employeeId != null && !!accessToken,
-  });
+  return useCursorList(
+    ["reimbursement", "list", employeeId, "mine-paged"],
+    Boolean(employeeId && accessToken),
+    (cursor, signal) => {
+      if (!employeeId || !accessToken) throw new Error("Please sign in to load requests.");
+      return getReimbursementPage(employeeId, accessToken, cursor, signal);
+    },
+  );
 }
 
 export function useReimbursement(id?: number) {
@@ -38,7 +44,7 @@ export function useReimbursement(id?: number) {
 
   return useQuery({
     queryKey: ["reimbursement", "detail", id, employeeId],
-    queryFn: () => getReimbursement(id!, accessToken),
+    queryFn: () => getReimbursement(id!, accessToken, employeeId!),
     enabled:
       Number.isSafeInteger(id) &&
       Number(id) > 0 &&
@@ -48,11 +54,18 @@ export function useReimbursement(id?: number) {
 }
 
 export function useCreateReimbursement() {
+  const checkPlan = useRequestPlanCheck("REIMBURSEMENT");
   const { accessToken } = useAuth();
   const queryClient = useQueryClient();
 
   return useMutation({
-    mutationFn: (data: CreateReimbursementRequest) => createReimbursement(data, accessToken),
+    mutationFn: async (data: CreateReimbursementRequest) => {
+      await checkPlan();
+      const saved = await createReimbursement(data, accessToken);
+      if (data.items.some((item) => item.receiptUrls?.length || item.attachment)) {
+        return verifyReimbursementReceipts(saved, data.items, accessToken);
+      }
+    },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["reimbursement", "list"] });
     },
@@ -60,12 +73,22 @@ export function useCreateReimbursement() {
 }
 
 export function useUpdateReimbursement() {
+  const checkPlan = useRequestPlanCheck("REIMBURSEMENT");
   const { accessToken } = useAuth();
   const queryClient = useQueryClient();
 
   return useMutation({
-    mutationFn: ({ id, data }: { id: number; data: UpdateReimbursementRequest }) =>
-      updateReimbursement(id, data, accessToken),
+    mutationFn: async ({ id, data, verifyReceipts }: {
+      id: number;
+      data: UpdateReimbursementRequest;
+      verifyReceipts: boolean;
+    }) => {
+      await checkPlan();
+      const saved = await updateReimbursement(id, data, accessToken);
+      if (verifyReceipts && data.items) {
+        return verifyReimbursementReceipts(saved, data.items, accessToken);
+      }
+    },
     onSuccess: (_, variables) => {
       queryClient.invalidateQueries({ queryKey: ["reimbursement", "list"] });
       queryClient.invalidateQueries({
@@ -76,11 +99,15 @@ export function useUpdateReimbursement() {
 }
 
 export function useDeleteReimbursement() {
+  const checkPlan = useRequestPlanCheck("REIMBURSEMENT");
   const { accessToken } = useAuth();
   const queryClient = useQueryClient();
 
   return useMutation({
-    mutationFn: (id: number) => deleteReimbursement(id, accessToken),
+    mutationFn: async (id: number) => {
+      await checkPlan();
+      return deleteReimbursement(id, accessToken);
+    },
     onSuccess: (_, id) => {
       queryClient.invalidateQueries({ queryKey: ["reimbursement", "list"] });
       queryClient.removeQueries({ queryKey: ["reimbursement", "detail", id] });

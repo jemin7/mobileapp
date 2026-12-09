@@ -6,7 +6,6 @@ import * as FileSystem from "expo-file-system/legacy";
 import {
   ActivityIndicator,
   Alert,
-  Platform,
   Pressable,
   FlatList,
   StyleSheet,
@@ -18,10 +17,8 @@ import { useInfinitePayslips } from "../../hooks/usePayout";
 import type { PayslipRecord } from "../../api/payout";
 import { AppText as Text } from "../../components/InterTypography";
 import { SafeAreaView } from "react-native-safe-area-context";
-import {
-  downloadPayslipPdf as fetchPayslipPdf,
-  startPayslipDownload,
-} from "../../api/payout";
+import { downloadPayslipPdf as fetchPayslipPdf } from "../../api/payout";
+import { ApiError } from "../../api/client";
 import {
   downloadPayslipPdf as savePayslipPdf,
   viewPayslipPdf,
@@ -76,18 +73,6 @@ export default function PayoutScreen() {
     try {
       const fileName = `EN-Time-HR-Payslip-${id}.pdf`;
 
-      // Android: use the system Download Manager directly.
-      if (action === "download" && Platform.OS === "android") {
-        await startPayslipDownload(id, accessToken);
-
-        Alert.alert(
-          "Download started",
-          "Your payslip is downloading. Check the Downloads folder or notification panel.",
-        );
-        return;
-      }
-
-      // View and iOS download use the authenticated app-cache download.
       fileUri = await fetchPayslipPdf(id, accessToken);
 
       if (action === "view") {
@@ -95,7 +80,6 @@ export default function PayoutScreen() {
         return;
       }
 
-      // iOS: the user can select Save to Files.
       const result = await savePayslipPdf(fileUri, fileName);
 
       if (result === "cancelled") {
@@ -106,7 +90,9 @@ export default function PayoutScreen() {
     } catch (error) {
       Alert.alert(
         action === "view" ? "Unable to open payslip" : "Download failed",
-        error instanceof Error ? error.message : "Please try again.",
+        error instanceof ApiError && error.status === 404
+          ? "The PDF is unavailable. Ask HR to check this payslip."
+          : error instanceof Error ? error.message : "Please try again.",
       );
     } finally {
       if (fileUri && action === "download") {
@@ -596,6 +582,7 @@ export default function PayoutScreen() {
 function createStyles(colors: {
   background: string;
   surface: string;
+  dialogSurface: string;
   surfaceSecondary: string;
   textPrimary: string;
   textSecondary: string;
@@ -699,7 +686,7 @@ function createStyles(colors: {
       maxWidth: 360,
       padding: 20,
       borderRadius: 22,
-      backgroundColor: colors.surface,
+      backgroundColor: colors.dialogSurface,
       borderWidth: 1,
       borderColor: colors.border,
     },

@@ -7,6 +7,7 @@ import {
   Modal,
   Platform,
   Pressable,
+  RefreshControl,
   ScrollView,
   StyleSheet,
   TextInput,
@@ -15,13 +16,23 @@ import {
 import LoadingSkeleton from "../../components/LoadingSkeleton";
 import { useRouter } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
+import CursorListFooter from "../../components/CursorListFooter";
 import { SafeAreaView } from "react-native-safe-area-context";
 
 import { AppText as Text } from "../../components/InterTypography";
 import { useMyLoanAdvances, useCreateMyLoanAdvance } from "../../hooks/useLoan";
 import { useTheme } from "../../theme/ThemeProvider";
+import EmployeeFeatureGate from "../../components/EmployeeFeatureGate";
 
-export default function LoanScreen() {
+export default function LoanScreenRoute() {
+  return (
+    <EmployeeFeatureGate feature="loan">
+      <LoanScreen />
+    </EmployeeFeatureGate>
+  );
+}
+
+function LoanScreen() {
   const router = useRouter();
   const { colors } = useTheme();
   const styles = createStyles(colors);
@@ -39,12 +50,20 @@ export default function LoanScreen() {
     error,
     refetch,
     isFetching,
+    hasNextPage,
+    isFetchingNextPage,
+    isFetchNextPageError,
+    loadMore,
+    onListScroll,
+    refreshFirstPage,
+    isRefetching,
   } = useMyLoanAdvances();
 
   const createMutation = useCreateMyLoanAdvance();
 
   const [modalVisible, setModalVisible] = useState(false);
   const [amount, setAmount] = useState("");
+  const [subject, setSubject] = useState("");
   const [reason, setReason] = useState("");
 
   const submitRequest = async () => {
@@ -52,6 +71,11 @@ export default function LoanScreen() {
 
     if (!amount.trim() || !Number.isFinite(value) || value <= 0) {
       Alert.alert("Invalid amount", "Enter a valid loan amount.");
+      return;
+    }
+
+    if (!subject.trim()) {
+      Alert.alert("Missing subject", "Please enter a subject for your request.");
       return;
     }
 
@@ -66,11 +90,13 @@ export default function LoanScreen() {
     try {
       await createMutation.mutateAsync({
         advanceAmount: amount.trim(),
+        subject: subject.trim(),
         reason: reason.trim(),
       });
 
       setModalVisible(false);
       setAmount("");
+      setSubject("");
       setReason("");
 
       Alert.alert(
@@ -91,6 +117,9 @@ export default function LoanScreen() {
         <ScrollView
           showsVerticalScrollIndicator={false}
           contentContainerStyle={styles.content}
+          onScroll={onListScroll}
+          scrollEventThrottle={32}
+          refreshControl={<RefreshControl refreshing={isRefetching && !isFetchingNextPage} onRefresh={() => void refreshFirstPage()} tintColor={colors.primary} />}
         >
           <View style={styles.header}>
             <Pressable
@@ -208,6 +237,7 @@ export default function LoanScreen() {
               ))}
             </View>
           )}
+          <CursorListFooter hasMore={hasNextPage} loading={isFetchingNextPage} failed={isFetchNextPageError} onLoadMore={loadMore} />
         </ScrollView>
 
         <Pressable
@@ -229,7 +259,11 @@ export default function LoanScreen() {
             style={styles.modalOverlay}
             behavior={Platform.OS === "ios" ? "padding" : "height"}
           >
-            <View style={styles.modalCard}>
+            <ScrollView
+              style={styles.modalCard}
+              contentContainerStyle={styles.modalContent}
+              keyboardShouldPersistTaps="handled"
+            >
               <View style={styles.modalHeader}>
                 <View>
                   <Text style={styles.modalTitle}>New Loan Request</Text>
@@ -259,6 +293,18 @@ export default function LoanScreen() {
                   placeholder="Enter amount"
                   placeholderTextColor={colors.textMuted}
                   keyboardType="decimal-pad"
+                  style={styles.textInput}
+                />
+              </View>
+
+              <Text style={styles.inputLabel}>Subject *</Text>
+              <View style={styles.amountInput}>
+                <TextInput
+                  accessibilityLabel="Subject"
+                  value={subject}
+                  onChangeText={setSubject}
+                  placeholder="Enter subject"
+                  placeholderTextColor={colors.textMuted}
                   style={styles.textInput}
                 />
               </View>
@@ -298,7 +344,7 @@ export default function LoanScreen() {
                     : "Submit Request"}
                 </Text>
               </Pressable>
-            </View>
+            </ScrollView>
           </KeyboardAvoidingView>
         </Modal>
       </View>
@@ -535,11 +581,15 @@ function createStyles(colors: any) {
       backgroundColor: "rgba(0,0,0,0.4)",
     },
     modalCard: {
-      padding: 22,
-      paddingBottom: 32,
+      flexGrow: 0,
+      maxHeight: "100%",
       borderTopLeftRadius: 25,
       borderTopRightRadius: 25,
-      backgroundColor: colors.surface,
+      backgroundColor: colors.dialogSurface,
+    },
+    modalContent: {
+      padding: 22,
+      paddingBottom: 32,
     },
     modalHeader: {
       flexDirection: "row",

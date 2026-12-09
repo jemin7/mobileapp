@@ -1,4 +1,13 @@
 import { apiRequest } from "./client";
+import { readCursorPage } from "./cursorPage";
+
+export async function getNotificationPage(token: string, cursor: string | null, signal: AbortSignal) {
+  const params = new URLSearchParams({ limit: "10", recentDays: "7", olderDays: "90" });
+  if (cursor) params.set("cursor", cursor);
+  return readCursorPage<EmployeeNotification>(await apiRequest<unknown>(`/emp-notifications/feed?${params}`, {
+    token, signal, cache: "no-store",
+  }));
+}
 
 export type EmployeeNotificationKind =
   | "birthday"
@@ -62,6 +71,7 @@ export async function getRecentActivity(
 export async function getNotificationFeed(
   token: string,
   scope?: NotificationFeedScope,
+  olderDays = 90,
 ): Promise<NotificationFeedResponse> {
   if (!token) {
     throw new Error("Please sign in to load notifications.");
@@ -70,7 +80,7 @@ export async function getNotificationFeed(
   const scopeQuery = scope ? `&scope=${scope}` : "";
 
   return apiRequest<NotificationFeedResponse>(
-    `/emp-notifications/feed?recentDays=7&olderDays=90${scopeQuery}`,
+    `/emp-notifications/feed?recentDays=7&olderDays=${olderDays}${scopeQuery}`,
     {
       method: "GET",
       token,

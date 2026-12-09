@@ -1,6 +1,7 @@
-﻿{
+
+{
   "expo": {
-    "name": "EnTimeHR",
+    "name": "EN-TIME HR",
     "slug": "HRMS",
     "version": "1.0.0",
     "orientation": "portrait",
@@ -8,10 +9,18 @@
     "scheme": "hrms",
     "userInterfaceStyle": "automatic",
     "ios": {
-      "icon": "./assets/images/icon.png"
+      "bundleIdentifier": "com.entimehr.app",
+      "icon": "./assets/images/icon.png",
+      "infoPlist": {
+        "NSAppTransportSecurity": {
+          "NSAllowsArbitraryLoads": false
+        },
+        "ITSAppUsesNonExemptEncryption": false
+      }
     },
     "android": {
-      "package": "com.jemindevloper.HRMS",
+      "package": "com.entimehr.app",
+      "googleServicesFile": "./google-services.json",
       "adaptiveIcon": {
         "backgroundColor": "#FFFFFF",
         "foregroundImage": "./assets/images/icon.png",
@@ -44,8 +53,8 @@
       [
         "expo-image-picker",
         {
-          "cameraPermission": "HRMS uses your camera to add task photos.",
-          "photosPermission": "HRMS uses your selected photos for task chat.",
+          "cameraPermission": "EN-TIME HR uses your camera to capture selfies for attendance verification and photos you choose to attach to assigned tasks.",
+          "photosPermission": "EN-TIME HR accesses photos you select for your employee profile or task attachments.",
           "microphonePermission": false
         }
       ],
@@ -56,7 +65,7 @@
       [
         "expo-location",
         {
-          "locationWhenInUsePermission": "HRMS uses your location only when you check in or check out to record attendance."
+          "locationWhenInUsePermission": "EN-TIME HR uses your location when you check in or check out to verify your attendance location."
         }
       ],
       [
@@ -91,4 +100,3 @@
     "owner": "jemindevloper"
   }
 }
-

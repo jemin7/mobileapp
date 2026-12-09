@@ -1,7 +1,10 @@
 
 import { Ionicons } from "@expo/vector-icons";
-import { useRouter } from "expo-router";
-import { useMemo, useState } from "react";
+import { useFocusEffect, useRouter } from "expo-router";
+import { useQueryClient } from "@tanstack/react-query";
+import { employeeLeavePolicyOptions } from "../hooks/leaveQueryOptions";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useStatusSwipe } from "../hooks/useStatusSwipe";
 import {
   ActivityIndicator,
   Alert,
@@ -14,12 +17,17 @@ import {
   Modal,
   Platform,
   TextInput,
+  type ScrollViewInstance,
 } from "react-native";
 import LoadingSkeleton from "../components/LoadingSkeleton";
+import { ReimbursementReceiptLinks } from "../components/ReimbursementReceiptPreview";
+import AttendanceDateSelector from "../components/attendance/AttendanceDateSelector";
 import { SafeAreaView } from "react-native-safe-area-context";
 
 import { AppText as Text } from "../components/InterTypography";
 import { useTeamApprovals } from "../hooks/useTeamApprovals";
+import CursorListFooter from "../components/CursorListFooter";
+import { useCompanySubscription, useRequestPlanCheck } from "../hooks/useCompanySubscription";
 import { useAuth } from "../auth/AuthProvider";
 import {
   approveWorkflowRequest,
@@ -32,12 +40,17 @@ import {
 } from "../api/approvals";
 import {
   approveReimbursementItem,
+  parseReimbursementReceiptUrls,
   rejectReimbursementItem,
+  updateReimbursement,
 } from "../api/reimbursement";
 import { useTheme } from "../theme/ThemeProvider";
+import { formatLeaveType } from "../api/leave";
 
 import {
+  applyLeaveRange,
   buildLeaveDays,
+  clearLeaveRange,
   getAvailableLeaveTypes,
   toggleLeaveDay,
   buildLeaveApprovalPayload,
@@ -53,7 +66,8 @@ type ApprovalFilter =
   | "leave"
   | "reimbursement"
   | "advance"
-  | "regularisation";
+  | "regularisation"
+  | "overtime";
 
 function getEmployeeName(
   employee?: {
@@ -101,13 +115,15 @@ function formatAmount(value?: string | number | null) {
 
 export default function ApprovalsScreen() {
   const router = useRouter();
+  const queryClient = useQueryClient();
   const { colors } = useTheme();
   const styles = createStyles(colors);
-  const { accessToken } = useAuth();
+  const { accessToken, user } = useAuth();
   const [actingAdvanceId, setActingAdvanceId] = useState<number | null>(null);
-  const [actingReimbursementItemId, setActingReimbursementItemId] = useState<
-    number | null
-  >(null);
+  const [actingReimbursement, setActingReimbursement] = useState<{
+    claimId: number;
+    itemId: number | null;
+  } | null>(null);
   const [actingRegularisationId, setActingRegularisationId] = useState<
     number | null
   >(null);
@@ -124,6 +140,7 @@ export default function ApprovalsScreen() {
   const [leaveApprovalDays, setLeaveApprovalDays] = useState<LeaveDayStatus[]>(
     [],
   );
+  const [leaveRange, setLeaveRange] = useState({ from: "", to: "" });
   const [selectedLeaveType, setSelectedLeaveType] = useState<
     Exclude<LeaveApprovalType, ""> | ""
   >("");
@@ -132,14 +149,30 @@ export default function ApprovalsScreen() {
   const [loadingLeaveContext, setLoadingLeaveContext] = useState(false);
   const [actingLeaveId, setActingLeaveId] = useState<number | null>(null);
   const [activeFilter, setActiveFilter] = useState<ApprovalFilter>("all");
+  const [visibleApprovalCount, setVisibleApprovalCount] = useState(10);
+  const [expandedRequest, setExpandedRequest] = useState<{
+    kind: Exclude<ApprovalFilter, "all">;
+    id: number;
+  } | null>(null);
 
-  const { data, isLoading, isError, error, isRefetching, refetch } =
-    useTeamApprovals();
+  const { data, isLoading, isError, error, isRefetching, refetch } = useTeamApprovals();
+  const checkReimbursementAccess = useRequestPlanCheck("REIMBURSEMENT");
+  const { hasModule } = useCompanySubscription();
+  const showOvertime = hasModule("OVERTIME");
+  const employeeId = user?.employee?.id;
+
+  useFocusEffect(
+    useCallback(() => {
+      if (accessToken && employeeId) void refetch();
+    }, [accessToken, employeeId, refetch]),
+  );
 
   const handleAdvanceDecision = (
     id: number,
     status: "Approved" | "Rejected",
   ) => {
+    if (actingAdvanceId !== null) return;
+
     if (!data?.employeeId || !accessToken) {
       Alert.alert(
         "Unable to continue",
@@ -148,16 +181,21 @@ export default function ApprovalsScreen() {
       return;
     }
 
+    const request = data.pendingAdvances.find((item) => item.id === id);
+    if (!request) return;
+
+    const action = status === "Approved" ? "Approve" : "Reject";
+
     Alert.alert(
-      `${status} salary advance?`,
-      `Are you sure you want to ${status.toLowerCase()} this salary advance request?`,
+      `${action} salary advance?`,
+      `Are you sure you want to ${action.toLowerCase()} this salary advance request?`,
       [
         {
           text: "Cancel",
           style: "cancel",
         },
         {
-          text: status,
+          text: action,
           style: status === "Rejected" ? "destructive" : "default",
           onPress: () => {
             void (async () => {
@@ -166,7 +204,12 @@ export default function ApprovalsScreen() {
               try {
                 await decideTeamAdvance(id, status, accessToken);
 
-                await refetch();
+                await Promise.all([
+                  refetch(),
+                  queryClient.invalidateQueries({
+                    queryKey: ["loan-advances", "mine", request.manageEmployeeID],
+                  }),
+                ]);
 
                 Alert.alert(
                   "Success",
@@ -191,30 +234,38 @@ export default function ApprovalsScreen() {
 
   const handleReimbursementDecision = (
     reimbursementId: number,
-    itemId: number,
+    itemId: number | null,
     status: "Approved" | "Rejected",
   ) => {
+    if (actingReimbursement) return;
     if (!accessToken) {
       Alert.alert("Unable to continue", "Authentication is unavailable.");
       return;
     }
 
+    const isWholeClaim = itemId === null;
+    const action = status === "Approved" ? "Approve" : "Reject";
+    const target = isWholeClaim ? "entire claim" : "expense";
+
     Alert.alert(
-      `${status} expense?`,
-      `Are you sure you want to ${status.toLowerCase()} this expense item?`,
+      `${action} ${target}?`,
+      `Are you sure you want to ${action.toLowerCase()} this ${target}?`,
       [
         { text: "Cancel", style: "cancel" },
         {
-          text: status,
+          text: action,
           style: status === "Rejected" ? "destructive" : "default",
           onPress: () => {
             void (async () => {
-              setActingReimbursementItemId(itemId);
+              setActingReimbursement({ claimId: reimbursementId, itemId });
 
               try {
+                await checkReimbursementAccess();
                 const payload = { actorRole: "MANAGER" };
 
-                if (status === "Approved") {
+                if (itemId === null) {
+                  await updateReimbursement(reimbursementId, { status: "Rejected" }, accessToken);
+                } else if (status === "Approved") {
                   await approveReimbursementItem(
                     reimbursementId,
                     itemId,
@@ -234,17 +285,17 @@ export default function ApprovalsScreen() {
 
                 Alert.alert(
                   "Success",
-                  `Expense ${status.toLowerCase()} successfully.`,
+                  `${isWholeClaim ? "Claim" : "Expense"} ${status.toLowerCase()} successfully.`,
                 );
               } catch (decisionError) {
                 Alert.alert(
-                  "Unable to update expense",
+                  isWholeClaim ? "Unable to reject claim" : "Unable to update expense",
                   decisionError instanceof Error
                     ? decisionError.message
                     : "Please try again.",
                 );
               } finally {
-                setActingReimbursementItemId(null);
+                setActingReimbursement(null);
               }
             })();
           },
@@ -325,6 +376,21 @@ export default function ApprovalsScreen() {
       setActingRegularisationId(null);
     }
   };
+  const refreshAfterLeaveDecision = async (item: TeamLeaveApproval) => {
+    await Promise.all([
+      refetch(),
+      queryClient.invalidateQueries({
+        queryKey: ["leave", "balance", item.manageEmployeeID],
+      }),
+      queryClient.invalidateQueries({
+        queryKey: ["leave", "requests", item.manageEmployeeID],
+      }),
+      queryClient.invalidateQueries({
+        queryKey: ["leave", "request", item.id],
+      }),
+    ]);
+  };
+
   const openLeaveApproval = async (item: TeamLeaveApproval) => {
     if (!accessToken) {
       Alert.alert("Unable to continue", "Authentication is unavailable.");
@@ -333,6 +399,7 @@ export default function ApprovalsScreen() {
 
     setLeaveApprovalTarget(item);
     setLeaveApprovalContext(null);
+    setLeaveRange({ from: item.fromDate.slice(0, 10), to: item.toDate.slice(0, 10) });
     setLeaveApprovalDays(buildLeaveDays(item.fromDate, item.toDate));
     setSelectedLeaveType("");
     setSelectedLeaveDayType(undefined);
@@ -350,6 +417,7 @@ export default function ApprovalsScreen() {
         item.manageEmployeeID,
         item.manageEmployee?.gender,
         accessToken,
+        () => queryClient.fetchQuery(employeeLeavePolicyOptions(item.manageEmployeeID, accessToken)),
       );
 
       const updatedContext =
@@ -414,6 +482,36 @@ export default function ApprovalsScreen() {
     setLeaveApprovalDays(result.days);
   };
 
+  const handleApplyLeaveRange = (range: { from: string; to: string }) => {
+    if (!leaveApprovalContext || !selectedLeaveType) {
+      Alert.alert("Select leave type", "Choose a leave type before assigning a range.");
+      return;
+    }
+
+    if (selectedLeaveType === "ShortLeave" && !selectedLeaveDayType) {
+      Alert.alert("Select day type", "Choose how the short leave should be marked.");
+      return;
+    }
+
+    const result = applyLeaveRange(
+      leaveApprovalDays,
+      range.from,
+      range.to,
+      selectedLeaveType,
+      leaveApprovalContext.balance,
+      selectedLeaveDayType,
+    );
+    setLeaveRange(range);
+    setLeaveApprovalDays(result.days);
+
+    if (result.skipped > 0) {
+      Alert.alert(
+        "Insufficient balance",
+        `${result.assigned} assigned, ${result.skipped} left unassigned.`,
+      );
+    }
+  };
+
   const submitLeaveApproval = async () => {
     if (!leaveApprovalTarget || !leaveApprovalContext || !accessToken) {
       Alert.alert(
@@ -453,7 +551,7 @@ export default function ApprovalsScreen() {
       setLeaveApprovalTarget(null);
       setLeaveApprovalContext(null);
       setLeaveApprovalDays([]);
-      await refetch();
+      await refreshAfterLeaveDecision(leaveApprovalTarget);
 
       Alert.alert(
         "Success",
@@ -495,7 +593,7 @@ export default function ApprovalsScreen() {
               setActingLeaveId(leaveApprovalTarget.id);
 
               try {
-                await decideTeamLeave(
+                          await decideTeamLeave(
                   leaveApprovalTarget.id,
                   {
                     status: "Rejected",
@@ -507,7 +605,7 @@ export default function ApprovalsScreen() {
                 setLeaveApprovalTarget(null);
                 setLeaveApprovalContext(null);
                 setLeaveApprovalDays([]);
-                await refetch();
+                await refreshAfterLeaveDecision(leaveApprovalTarget);
 
                 Alert.alert("Success", "Leave request rejected.");
               } catch (decisionError) {
@@ -553,7 +651,7 @@ export default function ApprovalsScreen() {
               setActingLeaveId(item.id);
 
               try {
-                await decideTeamLeave(
+                          await decideTeamLeave(
                   item.id,
                   {
                     status,
@@ -562,7 +660,7 @@ export default function ApprovalsScreen() {
                   accessToken,
                 );
 
-                await refetch();
+                await refreshAfterLeaveDecision(item);
 
                 Alert.alert(
                   "Success",
@@ -593,6 +691,7 @@ export default function ApprovalsScreen() {
       reimbursement: data?.pendingReimbursements.length ?? 0,
       advance: data?.pendingAdvances.length ?? 0,
       regularisation: data?.pendingRegularisations.length ?? 0,
+      overtime: 0,
     }),
     [data],
   );
@@ -606,10 +705,12 @@ export default function ApprovalsScreen() {
     { id: "reimbursement", label: "Reimbursement" },
     { id: "advance", label: "Loan Advance" },
     { id: "regularisation", label: "Regularization" },
+    { id: "overtime", label: "Overtime" },
   ];
 
   const filters = allFilters.filter((filter) => {
     if (filter.id === "all") return true;
+    if (filter.id === "overtime") return showOvertime;
     return data?.moduleAccess?.[filter.id] === true;
   });
 
@@ -618,23 +719,484 @@ export default function ApprovalsScreen() {
   )
     ? activeFilter
     : "all";
-
-  const unavailableFilters = allFilters.filter(
-    (filter) => data?.unavailableCategories.includes(filter.id) &&
-      (visibleActiveFilter === "all" || visibleActiveFilter === filter.id),
+  const filterScrollRef = useRef<ScrollViewInstance>(null);
+  const filterPositions = useRef<Partial<Record<ApprovalFilter, number>>>({});
+  const statusSwipe = useStatusSwipe(
+    filters.map(({ id }) => id),
+    visibleActiveFilter,
+    setActiveFilter,
+    filters.length > 1,
   );
 
-  const showLeave =
-    visibleActiveFilter === "all" || visibleActiveFilter === "leave";
+  useEffect(() => {
+    const x = filterPositions.current[visibleActiveFilter];
+    if (x !== undefined) filterScrollRef.current?.scrollTo({ x: Math.max(0, x - 16), animated: true });
+    setVisibleApprovalCount(10);
+  }, [visibleActiveFilter]);
 
-  const showReimbursement =
-    visibleActiveFilter === "all" || visibleActiveFilter === "reimbursement";
+  const unavailableFilters = allFilters.filter(
+    (filter) => filter.id === "overtime"
+      ? showOvertime && visibleActiveFilter === "overtime"
+      : data?.unavailableCategories.includes(filter.id) &&
+        (visibleActiveFilter === "all" || visibleActiveFilter === filter.id),
+  );
 
-  const showAdvance =
-    visibleActiveFilter === "all" || visibleActiveFilter === "advance";
+  const leaveRequests = data?.pendingLeave ?? [];
+  const cardColors = {
+    leave: { background: colors.primaryLight, icon: colors.primary },
+    reimbursement: { background: colors.successBackground, icon: colors.success },
+    advance: { background: colors.warningBackground, icon: colors.warning },
+    regularisation: { background: colors.dangerBackground, icon: colors.danger },
+  };
+  const cards = [
+    ...leaveRequests.map((item) => ({
+      kind: "leave" as const,
+      id: item.id,
+      employee: item.manageEmployeeID === employeeId ? "Your request" : getEmployeeName(item.manageEmployee),
+      label: "Leave",
+      icon: "calendar-outline" as const,
+      status: item.status,
+      detail: `${formatLeaveType(item.appliedLeaveType || "Leave")} · ${formatDate(item.fromDate)} – ${formatDate(item.toDate)}`,
+    })),
+    ...(data?.pendingReimbursements ?? []).map((item) => ({
+      kind: "reimbursement" as const,
+      id: item.id,
+      employee: item.manageEmployeeID === employeeId ? "Your request" : getEmployeeName(item.manageEmployee),
+      label: "Reimbursement",
+      icon: "receipt-outline" as const,
+      status: item.status,
+      detail: `${formatAmount(item.items.reduce((total, expense) => total + Number(expense.amount || 0), 0))} · ${item.items.length} ${item.items.length === 1 ? "expense" : "expenses"}`,
+    })),
+    ...(data?.pendingAdvances ?? []).map((item) => ({
+      kind: "advance" as const,
+      id: item.id,
+      employee: item.manageEmployeeID === employeeId ? "Your request" : getEmployeeName(item.manageEmployee),
+      label: "Salary advance",
+      icon: "wallet-outline" as const,
+      status: item.status,
+      detail: formatAmount(item.advanceAmount),
+    })),
+    ...(data?.pendingRegularisations ?? []).map((item) => ({
+      kind: "regularisation" as const,
+      id: item.id,
+      employee: item.manageEmployeeID === employeeId ? "Your request" : getEmployeeName(item.manageEmployee),
+      label: "Regularization",
+      icon: "time-outline" as const,
+      status: item.canApprove ? "Pending" : "Awaiting approval",
+      detail: `${formatDate(item.attendanceDate)} · ${item.actualStatus || "—"} → ${item.requestedStatus || "—"}`,
+    })),
+  ];
+  const visibleCards = cards.filter((card) =>
+    visibleActiveFilter === "all" || card.kind === visibleActiveFilter,
+  );
+  const expandedDetails = expandedRequest ? (
+    <>
+      {expandedRequest?.kind === "leave" && data &&
+        leaveRequests.filter((item) => item.id === expandedRequest.id).map((item) => (
+          <View key={`leave-${item.id}`}>
+            <View style={styles.cardDetails}>
+              <Text style={styles.detailText}>
+                {item.appliedLeaveType || "Leave"}
+              </Text>
+              <Text style={styles.detailText}>
+                {formatDate(item.fromDate)} – {formatDate(item.toDate)}
+              </Text>
+              {item.purpose ? (
+                <Text style={styles.reasonText}>{item.purpose}</Text>
+              ) : null}
+            </View>
 
-  const showRegularisation =
-    visibleActiveFilter === "all" || visibleActiveFilter === "regularisation";
+            {item.status === "RevokePending" ? (
+              <View
+                style={{
+                  flexDirection: "row",
+                  gap: 10,
+                  marginTop: 12,
+                }}
+              >
+                <Pressable
+                  disabled={actingLeaveId !== null}
+                  onPress={() => handleRevokeDecision(item, "Approved")}
+                  style={{
+                    flex: 1,
+                    paddingVertical: 12,
+                    alignItems: "center",
+                    borderRadius: 12,
+                    backgroundColor: colors.primaryLight,
+                    opacity: actingLeaveId !== null ? 0.5 : 1,
+                  }}
+                >
+                  <Text
+                    style={{
+                      color: colors.primary,
+                      fontWeight: "800",
+                      fontSize: 12,
+                    }}
+                  >
+                    Keep Approved
+                  </Text>
+                </Pressable>
+
+                <Pressable
+                  disabled={actingLeaveId !== null}
+                  onPress={() => handleRevokeDecision(item, "Revoked")}
+                  style={{
+                    flex: 1,
+                    paddingVertical: 12,
+                    alignItems: "center",
+                    borderRadius: 12,
+                    backgroundColor: colors.dangerBackground,
+                    opacity: actingLeaveId !== null ? 0.5 : 1,
+                  }}
+                >
+                  <Text
+                    style={{
+                      color: colors.danger,
+                      fontWeight: "800",
+                      fontSize: 12,
+                    }}
+                  >
+                    Approve Revocation
+                  </Text>
+                </Pressable>
+              </View>
+            ) : (
+              <Pressable
+                disabled={loadingLeaveContext || actingLeaveId !== null}
+                onPress={() => void openLeaveApproval(item)}
+                style={{
+                  marginTop: 12,
+                  paddingVertical: 12,
+                  alignItems: "center",
+                  borderRadius: 12,
+                  backgroundColor: colors.primary,
+                  opacity:
+                    loadingLeaveContext || actingLeaveId !== null ? 0.5 : 1,
+                }}
+              >
+                <Text
+                  style={{
+                    color: colors.white,
+                    fontSize: 13,
+                    fontWeight: "800",
+                  }}
+                >
+                  {loadingLeaveContext ? "Loading..." : "Review Leave"}
+                </Text>
+              </Pressable>
+            )}
+          </View>
+        ))}
+
+      {expandedRequest?.kind === "reimbursement" &&
+        data?.pendingReimbursements.filter((item) => item.id === expandedRequest.id).map((item) => {
+          const pendingItems = (item.items ?? []).filter(
+            (expense) => (expense.status ?? "Pending") === "Pending",
+          );
+
+          const total = item.items.reduce(
+            (sum, expense) => sum + Number(expense.amount || 0),
+            0,
+          );
+
+          return (
+            <View key={`reimbursement-${item.id}`}>
+              <View style={styles.cardDetails}>
+                <Text style={styles.amountText}>{formatAmount(total)}</Text>
+                <Text style={styles.detailText}>
+                  Date: {formatDate(item.date)}
+                </Text>
+                <View style={{ gap: 12, marginTop: 6 }}>
+                  {pendingItems.map((expense) => (
+                    <View
+                      key={expense.id}
+                      style={{
+                        paddingTop: 12,
+                        borderTopWidth: 1,
+                        borderTopColor: colors.border,
+                        gap: 9,
+                      }}
+                    >
+                      <View
+                        style={{
+                          flexDirection: "row",
+                          justifyContent: "space-between",
+                          gap: 10,
+                        }}
+                      >
+                        <View style={{ flex: 1, gap: 3 }}>
+                          <Text style={styles.detailText}>
+                            {expense.reimbursementType || "Expense"}
+                          </Text>
+                          {expense.description ? (
+                            <Text style={styles.reasonText}>
+                              {expense.description}
+                            </Text>
+                          ) : null}
+                        </View>
+
+                        <Text style={styles.amountText}>
+                          {formatAmount(expense.amount)}
+                        </Text>
+                      </View>
+
+                      <ReimbursementReceiptLinks
+                        attachment={expense.attachment}
+                        receiptUrls={parseReimbursementReceiptUrls(expense.receiptUrls)}
+                        expense={{ claimId: item.id, itemId: expense.id, employeeId: item.manageEmployeeID }}
+                        label="Preview receipt"
+                      />
+
+                      <View style={{ flexDirection: "row", gap: 9 }}>
+                        <Pressable
+                          disabled={actingReimbursement !== null}
+                          onPress={() =>
+                            handleReimbursementDecision(
+                              item.id,
+                              expense.id,
+                              "Rejected",
+                            )
+                          }
+                          style={{
+                            flex: 1,
+                            paddingVertical: 10,
+                            alignItems: "center",
+                            borderRadius: 10,
+                            borderWidth: 1,
+                            borderColor: colors.danger,
+                            opacity:
+                              actingReimbursement !== null ? 0.5 : 1,
+                          }}
+                        >
+                          <Text
+                            style={{
+                              color: colors.danger,
+                              fontSize: 12,
+                              fontWeight: "800",
+                            }}
+                          >
+                            {actingReimbursement?.claimId === item.id &&
+                            actingReimbursement.itemId === expense.id
+                              ? "Processing..."
+                              : "Reject"}
+                          </Text>
+                        </Pressable>
+
+                        <Pressable
+                          disabled={actingReimbursement !== null}
+                          onPress={() =>
+                            handleReimbursementDecision(
+                              item.id,
+                              expense.id,
+                              "Approved",
+                            )
+                          }
+                          style={{
+                            flex: 1,
+                            paddingVertical: 10,
+                            alignItems: "center",
+                            borderRadius: 10,
+                            backgroundColor: colors.success,
+                            opacity:
+                              actingReimbursement !== null ? 0.5 : 1,
+                          }}
+                        >
+                          <Text
+                            style={{
+                              color: colors.white,
+                              fontSize: 12,
+                              fontWeight: "800",
+                            }}
+                          >
+                            {actingReimbursement?.claimId === item.id &&
+                            actingReimbursement.itemId === expense.id
+                              ? "Processing..."
+                              : "Approve"}
+                          </Text>
+                        </Pressable>
+                      </View>
+                    </View>
+                  ))}
+                </View>
+                <Pressable
+                  accessibilityRole="button"
+                  disabled={actingReimbursement !== null}
+                  onPress={() => handleReimbursementDecision(item.id, null, "Rejected")}
+                  style={[
+                    styles.rejectClaimButton,
+                    actingReimbursement !== null && styles.disabledApprovalAction,
+                  ]}
+                >
+                  <Text style={styles.rejectClaimText}>
+                    {actingReimbursement?.claimId === item.id && actingReimbursement.itemId === null
+                      ? "Processing..."
+                      : "Reject entire claim"}
+                  </Text>
+                </Pressable>
+              </View>
+            </View>
+          );
+        })}
+
+      {expandedRequest?.kind === "advance" &&
+        data?.pendingAdvances.filter((item) => item.id === expandedRequest.id).map((item) => (
+          <View key={`advance-${item.id}`}>
+            <View style={styles.cardDetails}>
+              <Text style={styles.amountText}>
+                {formatAmount(item.advanceAmount)}
+              </Text>
+              {item.reason ? (
+                <Text style={styles.reasonText}>{item.reason}</Text>
+              ) : null}
+            </View>
+
+            <View style={styles.advanceActions}>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Reject salary advance"
+                disabled={actingAdvanceId !== null}
+                onPress={() => handleAdvanceDecision(item.id, "Rejected")}
+                style={[
+                  styles.advanceActionButton,
+                  styles.advanceRejectButton,
+                  actingAdvanceId !== null && styles.disabledApprovalAction,
+                ]}
+              >
+                <Text style={styles.rejectClaimText}>Reject</Text>
+              </Pressable>
+
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Approve salary advance"
+                disabled={actingAdvanceId !== null}
+                onPress={() => handleAdvanceDecision(item.id, "Approved")}
+                style={[
+                  styles.advanceActionButton,
+                  styles.advanceApproveButton,
+                  actingAdvanceId !== null && styles.disabledApprovalAction,
+                ]}
+              >
+                <Text style={styles.advanceApproveText}>Approve</Text>
+              </Pressable>
+            </View>
+            {actingAdvanceId === item.id && (
+              <Text accessibilityLiveRegion="polite" style={styles.advanceProgress}>
+                Updating request…
+              </Text>
+            )}
+          </View>
+        ))}
+
+      {expandedRequest?.kind === "regularisation" &&
+        data?.pendingRegularisations.filter((item) => item.id === expandedRequest.id).map((item) => (
+          <View key={`regularisation-${item.id}`}>
+            <View style={styles.cardDetails}>
+              <Text style={styles.detailText}>
+                Date: {formatDate(item.attendanceDate)}
+              </Text>
+              <Text style={styles.detailText}>
+                {item.actualStatus || "—"} → {item.requestedStatus || "—"}
+              </Text>
+              {item.canApprove && item.approval ? (
+                <View
+                  style={{ flexDirection: "row", gap: 10, marginTop: 10 }}
+                >
+                  {item.approval.canReject && (
+                    <Pressable
+                      disabled={actingRegularisationId !== null}
+                      onPress={() => {
+                        setRejectionRemark("");
+                        setRejectionTarget({
+                          id: item.id,
+                          requestId: item.approval!.requestID,
+                        });
+                      }}
+                      style={{
+                        flex: 1,
+                        paddingVertical: 12,
+                        alignItems: "center",
+                        borderRadius: 12,
+                        borderWidth: 1,
+                        borderColor: colors.danger,
+                        backgroundColor: colors.surface,
+                        opacity: actingRegularisationId !== null ? 0.5 : 1,
+                      }}
+                    >
+                      <Text
+                        style={{
+                          color: colors.danger,
+                          fontSize: 12,
+                          fontWeight: "800",
+                        }}
+                      >
+                        Reject
+                      </Text>
+                    </Pressable>
+                  )}
+
+                  <Pressable
+                    disabled={actingRegularisationId !== null}
+                    onPress={() =>
+                      handleRegularisationApproval(
+                        item.id,
+                        item.approval!.requestID,
+                      )
+                    }
+                    style={{
+                      flex: 1,
+                      paddingVertical: 12,
+                      alignItems: "center",
+                      borderRadius: 12,
+                      backgroundColor: colors.success,
+                      opacity: actingRegularisationId !== null ? 0.5 : 1,
+                    }}
+                  >
+                    <Text
+                      style={{
+                        color: colors.white,
+                        fontSize: 12,
+                        fontWeight: "800",
+                      }}
+                    >
+                      {actingRegularisationId === item.id
+                        ? "Processing..."
+                        : "Approve"}
+                    </Text>
+                  </Pressable>
+                </View>
+              ) : null}
+
+              <View
+                style={[
+                  styles.statusBadge,
+                  {
+                    alignSelf: "flex-start",
+                    backgroundColor: item.canApprove
+                      ? colors.warningBackground
+                      : colors.surfaceSecondary,
+                  },
+                ]}
+              >
+                <Text
+                  style={[
+                    styles.statusText,
+                    {
+                      color: item.canApprove
+                        ? colors.warning
+                        : colors.textSecondary,
+                    },
+                  ]}
+                >
+                  {item.canApprove
+                    ? "Awaiting your action"
+                    : "Waiting for approval step"}
+                </Text>
+              </View>
+            </View>
+          </View>
+        ))}
+    </>
+  ) : null;
 
   return (
     <SafeAreaView style={styles.container} edges={["top", "left", "right"]}>
@@ -644,7 +1206,7 @@ export default function ApprovalsScreen() {
             if (router.canGoBack()) {
               router.back();
             } else {
-              router.replace("/my-team");
+              router.replace("/(tabs)");
             }
           }}
           style={styles.backButton}
@@ -692,6 +1254,7 @@ export default function ApprovalsScreen() {
 
       {data?.hasApprovalsAccess !== false && (
         <ScrollView
+          ref={filterScrollRef}
           horizontal
           showsHorizontalScrollIndicator={false}
           contentContainerStyle={styles.filterContent}
@@ -703,6 +1266,9 @@ export default function ApprovalsScreen() {
             return (
               <Pressable
                 key={filter.id}
+                onLayout={({ nativeEvent }) => {
+                  filterPositions.current[filter.id] = nativeEvent.layout.x;
+                }}
                 onPress={() => setActiveFilter(filter.id)}
                 style={[styles.filterChip, selected && styles.filterChipActive]}
                 accessibilityRole="button"
@@ -729,7 +1295,7 @@ export default function ApprovalsScreen() {
                       selected && styles.filterCountTextActive,
                     ]}
                   >
-                    {counts[filter.id]}
+                    {filter.id === "overtime" ? "–" : counts[filter.id]}
                   </Text>
                 </View>
               </Pressable>
@@ -775,6 +1341,14 @@ export default function ApprovalsScreen() {
         </View>
       ) : (
         <ScrollView
+          {...statusSwipe}
+          onScroll={({ nativeEvent: { contentOffset, contentSize, layoutMeasurement } }) => {
+            if (visibleApprovalCount < visibleCards.length &&
+              contentSize.height - contentOffset.y - layoutMeasurement.height < 160) {
+              setVisibleApprovalCount(visibleApprovalCount + 10);
+            }
+          }}
+          scrollEventThrottle={32}
           style={styles.list}
           contentContainerStyle={styles.listContent}
           showsVerticalScrollIndicator={false}
@@ -790,501 +1364,51 @@ export default function ApprovalsScreen() {
           {unavailableFilters.length > 0 && (
             <View style={styles.emptyContainer}>
               <Text style={styles.emptyMessage}>
-                Couldn&apos;t load {unavailableFilters.map((filter) => filter.label).join(", ")} approvals.
+                {visibleActiveFilter === "overtime"
+                  ? "Overtime approvals aren’t available on mobile yet."
+                  : `Couldn’t load ${unavailableFilters.map((filter) => filter.label).join(", ")} approvals.`}
               </Text>
               <Pressable onPress={() => void refetch()} style={styles.retryButton}>
                 <Text style={styles.retryText}>Try again</Text>
               </Pressable>
             </View>
           )}
-          {showLeave &&
-            data?.pendingLeave.map((item) => (
-              <View key={`leave-${item.id}`} style={styles.card}>
-                <View style={styles.cardTop}>
-                  <View
-                    style={[
-                      styles.cardIcon,
-                      { backgroundColor: colors.primaryLight },
-                    ]}
-                  >
-                    <Ionicons
-                      name="calendar-outline"
-                      size={21}
-                      color={colors.primary}
-                    />
-                  </View>
+          {visibleCards.slice(0, visibleApprovalCount).map((card) => {
+            const isExpanded = expandedRequest?.kind === card.kind && expandedRequest.id === card.id;
+            const palette = cardColors[card.kind];
+            const status = card.status === "RevokePending" ? "Revoke Pending" : card.status;
 
-                  <View style={styles.cardMain}>
-                    <Text style={styles.employeeName}>
-                      {getEmployeeName(item.manageEmployee)}
-                    </Text>
-                    <Text style={styles.cardCategory}>
-                      {item.status === "RevokePending"
-                        ? "Leave revocation request"
-                        : "Leave request"}
-                    </Text>
-                  </View>
-
-                  <View
-                    style={[
-                      styles.statusBadge,
-                      { backgroundColor: colors.warningBackground },
-                    ]}
-                  >
-                    <Text
-                      style={[styles.statusText, { color: colors.warning }]}
-                    >
-                      {item.status === "RevokePending"
-                        ? "Revoke Pending"
-                        : item.status === "Partially Approved"
-                          ? "Partially Approved"
-                          : "Pending"}{" "}
-                    </Text>
-                  </View>
-                </View>
-
-                <View style={styles.cardDetails}>
-                  <Text style={styles.detailText}>
-                    {item.appliedLeaveType || "Leave"}
-                  </Text>
-                  <Text style={styles.detailText}>
-                    {formatDate(item.fromDate)} – {formatDate(item.toDate)}
-                  </Text>
-                  {item.purpose ? (
-                    <Text style={styles.reasonText}>{item.purpose}</Text>
-                  ) : null}
-                </View>
-
-                {item.status === "RevokePending" ? (
-                  <View
-                    style={{
-                      flexDirection: "row",
-                      gap: 10,
-                      marginTop: 12,
-                    }}
-                  >
-                    <Pressable
-                      disabled={actingLeaveId !== null}
-                      onPress={() => handleRevokeDecision(item, "Approved")}
-                      style={{
-                        flex: 1,
-                        paddingVertical: 12,
-                        alignItems: "center",
-                        borderRadius: 12,
-                        backgroundColor: colors.primaryLight,
-                        opacity: actingLeaveId !== null ? 0.5 : 1,
-                      }}
-                    >
-                      <Text
-                        style={{
-                          color: colors.primary,
-                          fontWeight: "800",
-                          fontSize: 12,
-                        }}
-                      >
-                        Keep Approved
-                      </Text>
-                    </Pressable>
-
-                    <Pressable
-                      disabled={actingLeaveId !== null}
-                      onPress={() => handleRevokeDecision(item, "Revoked")}
-                      style={{
-                        flex: 1,
-                        paddingVertical: 12,
-                        alignItems: "center",
-                        borderRadius: 12,
-                        backgroundColor: colors.dangerBackground,
-                        opacity: actingLeaveId !== null ? 0.5 : 1,
-                      }}
-                    >
-                      <Text
-                        style={{
-                          color: colors.danger,
-                          fontWeight: "800",
-                          fontSize: 12,
-                        }}
-                      >
-                        Approve Revocation
-                      </Text>
-                    </Pressable>
-                  </View>
-                ) : (
-                  <Pressable
-                    disabled={loadingLeaveContext || actingLeaveId !== null}
-                    onPress={() => void openLeaveApproval(item)}
-                    style={{
-                      marginTop: 12,
-                      paddingVertical: 12,
-                      alignItems: "center",
-                      borderRadius: 12,
-                      backgroundColor: colors.primary,
-                      opacity:
-                        loadingLeaveContext || actingLeaveId !== null ? 0.5 : 1,
-                    }}
-                  >
-                    <Text
-                      style={{
-                        color: colors.white,
-                        fontSize: 13,
-                        fontWeight: "800",
-                      }}
-                    >
-                      {loadingLeaveContext ? "Loading..." : "Review Leave"}
-                    </Text>
-                  </Pressable>
-                )}
-              </View>
-            ))}
-
-          {showReimbursement &&
-            data?.pendingReimbursements.map((item) => {
-              const pendingItems = (item.items ?? []).filter(
-                (expense) => (expense.status ?? "Pending") === "Pending",
-              );
-
-              const total = item.items.reduce(
-                (sum, expense) => sum + Number(expense.amount || 0),
-                0,
-              );
-
-              return (
-                <View key={`reimbursement-${item.id}`} style={styles.card}>
+            return (
+              <View key={`${card.kind}-${card.id}`} style={styles.card}>
+                <Pressable
+                  onPress={() => setExpandedRequest(isExpanded ? null : { kind: card.kind, id: card.id })}
+                  accessibilityRole="button"
+                  accessibilityState={{ expanded: isExpanded }}
+                  accessibilityLabel={`${card.label}, ${card.employee}, ${card.status}, ${card.detail}`}
+                >
                   <View style={styles.cardTop}>
-                    <View
-                      style={[
-                        styles.cardIcon,
-                        { backgroundColor: colors.successBackground },
-                      ]}
-                    >
-                      <Ionicons
-                        name="receipt-outline"
-                        size={21}
-                        color={colors.success}
-                      />
+                    <View style={[styles.cardIcon, { backgroundColor: palette.background }]}>
+                      <Ionicons name={card.icon} size={21} color={palette.icon} />
                     </View>
-
                     <View style={styles.cardMain}>
-                      <Text style={styles.employeeName}>
-                        {getEmployeeName(item.manageEmployee)}
-                      </Text>
-                      <Text style={styles.cardCategory}>
-                        Reimbursement request
-                      </Text>
+                      <Text style={styles.employeeName} numberOfLines={1}>{card.employee}</Text>
+                      <Text style={styles.cardCategory} numberOfLines={1}>{card.label}</Text>
+                      <Text style={styles.detailText} numberOfLines={2}>{card.detail}</Text>
                     </View>
-
-                    <View
-                      style={[
-                        styles.statusBadge,
-                        { backgroundColor: colors.warningBackground },
-                      ]}
-                    >
-                      <Text
-                        style={[styles.statusText, { color: colors.warning }]}
-                      >
-                        {item.status}
-                      </Text>
+                    <View style={[styles.statusBadge, { backgroundColor: colors.warningBackground }]}>
+                      <Text style={[styles.statusText, { color: colors.warning }]}>{status}</Text>
                     </View>
-                  </View>
-
-                  <View style={styles.cardDetails}>
-                    <Text style={styles.amountText}>{formatAmount(total)}</Text>
-                    <Text style={styles.detailText}>
-                      Date: {formatDate(item.date)}
-                    </Text>
-                    <View style={{ gap: 12, marginTop: 6 }}>
-                      {pendingItems.map((expense) => (
-                        <View
-                          key={expense.id}
-                          style={{
-                            paddingTop: 12,
-                            borderTopWidth: 1,
-                            borderTopColor: colors.border,
-                            gap: 9,
-                          }}
-                        >
-                          <View
-                            style={{
-                              flexDirection: "row",
-                              justifyContent: "space-between",
-                              gap: 10,
-                            }}
-                          >
-                            <View style={{ flex: 1, gap: 3 }}>
-                              <Text style={styles.detailText}>
-                                {expense.reimbursementType || "Expense"}
-                              </Text>
-                              {expense.description ? (
-                                <Text style={styles.reasonText}>
-                                  {expense.description}
-                                </Text>
-                              ) : null}
-                            </View>
-
-                            <Text style={styles.amountText}>
-                              {formatAmount(expense.amount)}
-                            </Text>
-                          </View>
-
-                          <View style={{ flexDirection: "row", gap: 9 }}>
-                            <Pressable
-                              disabled={actingReimbursementItemId !== null}
-                              onPress={() =>
-                                handleReimbursementDecision(
-                                  item.id,
-                                  expense.id,
-                                  "Rejected",
-                                )
-                              }
-                              style={{
-                                flex: 1,
-                                paddingVertical: 10,
-                                alignItems: "center",
-                                borderRadius: 10,
-                                borderWidth: 1,
-                                borderColor: colors.danger,
-                                opacity:
-                                  actingReimbursementItemId !== null ? 0.5 : 1,
-                              }}
-                            >
-                              <Text
-                                style={{
-                                  color: colors.danger,
-                                  fontSize: 12,
-                                  fontWeight: "800",
-                                }}
-                              >
-                                {actingReimbursementItemId === expense.id
-                                  ? "Processing..."
-                                  : "Reject"}
-                              </Text>
-                            </Pressable>
-
-                            <Pressable
-                              disabled={actingReimbursementItemId !== null}
-                              onPress={() =>
-                                handleReimbursementDecision(
-                                  item.id,
-                                  expense.id,
-                                  "Approved",
-                                )
-                              }
-                              style={{
-                                flex: 1,
-                                paddingVertical: 10,
-                                alignItems: "center",
-                                borderRadius: 10,
-                                backgroundColor: colors.success,
-                                opacity:
-                                  actingReimbursementItemId !== null ? 0.5 : 1,
-                              }}
-                            >
-                              <Text
-                                style={{
-                                  color: colors.white,
-                                  fontSize: 12,
-                                  fontWeight: "800",
-                                }}
-                              >
-                                {actingReimbursementItemId === expense.id
-                                  ? "Processing..."
-                                  : "Approve"}
-                              </Text>
-                            </Pressable>
-                          </View>
-                        </View>
-                      ))}
-                    </View>
-                  </View>
-                </View>
-              );
-            })}
-
-          {showAdvance &&
-            data?.pendingAdvances.map((item) => (
-              <View key={`advance-${item.id}`} style={styles.card}>
-                <View style={styles.cardTop}>
-                  <View
-                    style={[
-                      styles.cardIcon,
-                      { backgroundColor: colors.warningBackground },
-                    ]}
-                  >
                     <Ionicons
-                      name="wallet-outline"
-                      size={21}
-                      color={colors.warning}
+                      name={isExpanded ? "chevron-up" : "chevron-down"}
+                      size={18}
+                      color={colors.textSecondary}
                     />
                   </View>
-
-                  <View style={styles.cardMain}>
-                    <Text style={styles.employeeName}>
-                      {getEmployeeName(item.manageEmployee)}
-                    </Text>
-                    <Text style={styles.cardCategory}>
-                      Loan advance request
-                    </Text>
-                  </View>
-
-                  <View
-                    style={[
-                      styles.statusBadge,
-                      { backgroundColor: colors.warningBackground },
-                    ]}
-                  >
-                    <Text
-                      style={[styles.statusText, { color: colors.warning }]}
-                    >
-                      {item.status === "RevokePending"
-                        ? "Revoke Pending"
-                        : "Pending"}
-                    </Text>
-                  </View>
-                </View>
-
-                <View style={styles.cardDetails}>
-                  <Text style={styles.amountText}>
-                    {formatAmount(item.advanceAmount)}
-                  </Text>
-                  {item.reason ? (
-                    <Text style={styles.reasonText}>{item.reason}</Text>
-                  ) : null}
-                </View>
+                </Pressable>
+                {isExpanded ? expandedDetails : null}
               </View>
-            ))}
-
-          {showRegularisation &&
-            data?.pendingRegularisations.map((item) => (
-              <View key={`regularisation-${item.id}`} style={styles.card}>
-                <View style={styles.cardTop}>
-                  <View
-                    style={[
-                      styles.cardIcon,
-                      { backgroundColor: colors.dangerBackground },
-                    ]}
-                  >
-                    <Ionicons
-                      name="time-outline"
-                      size={21}
-                      color={colors.danger}
-                    />
-                  </View>
-
-                  <View style={styles.cardMain}>
-                    <Text style={styles.employeeName}>
-                      {getEmployeeName(item.manageEmployee)}
-                    </Text>
-                    <Text style={styles.cardCategory}>
-                      Attendance regularization
-                    </Text>
-                  </View>
-                </View>
-
-                <View style={styles.cardDetails}>
-                  <Text style={styles.detailText}>
-                    Date: {formatDate(item.attendanceDate)}
-                  </Text>
-                  <Text style={styles.detailText}>
-                    {item.actualStatus || "—"} → {item.requestedStatus || "—"}
-                  </Text>
-                  {item.canApprove && item.approval ? (
-                    <View
-                      style={{ flexDirection: "row", gap: 10, marginTop: 10 }}
-                    >
-                      {item.approval.canReject && (
-                        <Pressable
-                          disabled={actingRegularisationId !== null}
-                          onPress={() => {
-                            setRejectionRemark("");
-                            setRejectionTarget({
-                              id: item.id,
-                              requestId: item.approval!.requestID,
-                            });
-                          }}
-                          style={{
-                            flex: 1,
-                            paddingVertical: 12,
-                            alignItems: "center",
-                            borderRadius: 12,
-                            borderWidth: 1,
-                            borderColor: colors.danger,
-                            backgroundColor: colors.surface,
-                            opacity: actingRegularisationId !== null ? 0.5 : 1,
-                          }}
-                        >
-                          <Text
-                            style={{
-                              color: colors.danger,
-                              fontSize: 12,
-                              fontWeight: "800",
-                            }}
-                          >
-                            Reject
-                          </Text>
-                        </Pressable>
-                      )}
-
-                      <Pressable
-                        disabled={actingRegularisationId !== null}
-                        onPress={() =>
-                          handleRegularisationApproval(
-                            item.id,
-                            item.approval!.requestID,
-                          )
-                        }
-                        style={{
-                          flex: 1,
-                          paddingVertical: 12,
-                          alignItems: "center",
-                          borderRadius: 12,
-                          backgroundColor: colors.success,
-                          opacity: actingRegularisationId !== null ? 0.5 : 1,
-                        }}
-                      >
-                        <Text
-                          style={{
-                            color: colors.white,
-                            fontSize: 12,
-                            fontWeight: "800",
-                          }}
-                        >
-                          {actingRegularisationId === item.id
-                            ? "Processing..."
-                            : "Approve"}
-                        </Text>
-                      </Pressable>
-                    </View>
-                  ) : null}
-
-                  <View
-                    style={[
-                      styles.statusBadge,
-                      {
-                        alignSelf: "flex-start",
-                        backgroundColor: item.canApprove
-                          ? colors.warningBackground
-                          : colors.surfaceSecondary,
-                      },
-                    ]}
-                  >
-                    <Text
-                      style={[
-                        styles.statusText,
-                        {
-                          color: item.canApprove
-                            ? colors.warning
-                            : colors.textSecondary,
-                        },
-                      ]}
-                    >
-                      {item.canApprove
-                        ? "Awaiting your action"
-                        : "Waiting for approval step"}
-                    </Text>
-                  </View>
-                </View>
-              </View>
-            ))}
+            );
+          })}
 
           {counts[visibleActiveFilter] === 0 && unavailableFilters.length === 0 && (
             <View style={styles.emptyContainer}>
@@ -1303,6 +1427,7 @@ export default function ApprovalsScreen() {
               </Text>
             </View>
           )}
+          <CursorListFooter hasMore={visibleApprovalCount < visibleCards.length} loading={false} failed={false} onLoadMore={() => setVisibleApprovalCount(visibleApprovalCount + 10)} />
         </ScrollView>
       )}
       <Modal
@@ -1329,7 +1454,7 @@ export default function ApprovalsScreen() {
         >
           <View
             style={{
-              backgroundColor: colors.surface,
+              backgroundColor: colors.dialogSurface,
               borderRadius: 18,
               padding: 20,
               gap: 12,
@@ -1440,8 +1565,10 @@ export default function ApprovalsScreen() {
         >
           <View
             style={{
-              backgroundColor: colors.background,
+              backgroundColor: colors.dialogSurface,
               borderRadius: 20,
+              borderWidth: StyleSheet.hairlineWidth,
+              borderColor: colors.border,
               maxHeight: "92%",
               overflow: "hidden",
             }}
@@ -1449,7 +1576,7 @@ export default function ApprovalsScreen() {
             <View
               style={{
                 padding: 18,
-                borderBottomWidth: 1,
+                borderBottomWidth: StyleSheet.hairlineWidth,
                 borderBottomColor: colors.border,
                 flexDirection: "row",
                 alignItems: "center",
@@ -1499,80 +1626,11 @@ export default function ApprovalsScreen() {
                 <View style={{ padding: 30, alignItems: "center", gap: 10 }}>
                   <ActivityIndicator size="large" color={colors.primary} />
                   <Text style={{ color: colors.textSecondary }}>
-                    Loading employee leave balance...
+                    Loading leave review…
                   </Text>
                 </View>
               ) : (
                 <>
-                  <View style={{ gap: 5 }}>
-                    <Text
-                      style={{
-                        color: colors.textPrimary,
-                        fontSize: 13,
-                        fontWeight: "800",
-                      }}
-                    >
-                      Leave balance
-                    </Text>
-
-                    <View
-                      style={{
-                        flexDirection: "row",
-                        flexWrap: "wrap",
-                        gap: 8,
-                      }}
-                    >
-                      {(
-                        [
-                          ["Sick", leaveApprovalContext.balance.sick],
-                          ["Casual", leaveApprovalContext.balance.casual],
-                          [
-                            "Privileged",
-                            leaveApprovalContext.balance.privileged,
-                          ],
-                          ["Comp Off", leaveApprovalContext.balance.compOff],
-                          ["Maternity", leaveApprovalContext.balance.maternity],
-                          ["Paternity", leaveApprovalContext.balance.paternity],
-                        ] as const
-                      ).map(([label, entry]) => (
-                        <View
-                          key={label}
-                          style={{
-                            width: "31%",
-                            padding: 10,
-                            borderRadius: 12,
-                            backgroundColor: colors.surface,
-                            borderWidth: 1,
-                            borderColor: colors.border,
-                          }}
-                        >
-                          <Text
-                            style={{
-                              color: colors.textSecondary,
-                              fontSize: 10,
-                            }}
-                          >
-                            {label}
-                          </Text>
-                          <Text
-                            style={{
-                              color: colors.textPrimary,
-                              fontSize: 19,
-                              fontWeight: "800",
-                            }}
-                          >
-                            {entry.remaining}
-                          </Text>
-                          <Text
-                            style={{ color: colors.textSecondary, fontSize: 9 }}
-                          >
-                            days remaining
-                          </Text>
-                        </View>
-                      ))}
-                    </View>
-                  </View>
-
                   <View style={{ gap: 9 }}>
                     <Text
                       style={{
@@ -1687,6 +1745,65 @@ export default function ApprovalsScreen() {
                     </View>
                   )}
 
+                  {leaveApprovalTarget && (
+                    <View style={styles.leaveRangeSection}>
+                      <Text style={styles.leaveRangeTitle}>Assign by date range</Text>
+                      <View style={styles.leaveRangeRow}>
+                        <View style={styles.leaveRangeField}>
+                          <Text style={styles.detailText}>From</Text>
+                          <AttendanceDateSelector
+                            label="From"
+                            selectedDate={leaveRange.from}
+                            minimumDateKey={leaveApprovalTarget.fromDate.slice(0, 10)}
+                            maximumDateKey={leaveRange.to}
+                            onDateChange={(from) => setLeaveRange((range) => ({ ...range, from }))}
+                          />
+                        </View>
+                        <View style={styles.leaveRangeField}>
+                          <Text style={styles.detailText}>To</Text>
+                          <AttendanceDateSelector
+                            label="To"
+                            selectedDate={leaveRange.to}
+                            minimumDateKey={leaveRange.from}
+                            maximumDateKey={leaveApprovalTarget.toDate.slice(0, 10)}
+                            onDateChange={(to) => setLeaveRange((range) => ({ ...range, to }))}
+                          />
+                        </View>
+                      </View>
+                      <View style={styles.leaveRangeRow}>
+                        {[
+                          { label: "Apply to range", onPress: () => handleApplyLeaveRange(leaveRange) },
+                          {
+                            label: "Clear range",
+                            onPress: () => setLeaveApprovalDays((days) =>
+                              clearLeaveRange(days, leaveRange.from, leaveRange.to),
+                            ),
+                          },
+                          {
+                            label: "Apply to full period",
+                            onPress: () => handleApplyLeaveRange({
+                              from: leaveApprovalTarget.fromDate.slice(0, 10),
+                              to: leaveApprovalTarget.toDate.slice(0, 10),
+                            }),
+                          },
+                        ].map(({ label, onPress }) => (
+                          <Pressable
+                            key={label}
+                            accessibilityRole="button"
+                            disabled={actingLeaveId !== null}
+                            onPress={onPress}
+                            style={[
+                              styles.leaveRangeButton,
+                              actingLeaveId !== null && styles.disabledApprovalAction,
+                            ]}
+                          >
+                            <Text style={styles.leaveRangeButtonText}>{label}</Text>
+                          </Pressable>
+                        ))}
+                      </View>
+                    </View>
+                  )}
+
                   <View style={{ gap: 8 }}>
                     <View
                       style={{
@@ -1717,7 +1834,6 @@ export default function ApprovalsScreen() {
 
                     <View
                       style={{
-                        maxHeight: 230,
                         borderRadius: 12,
                         overflow: "hidden",
                         borderWidth: 1,
@@ -2000,7 +2116,8 @@ function createStyles(colors: TeamColors) {
       minWidth: 21,
       height: 21,
       paddingHorizontal: 5,
-      borderRadius: 8,
+      borderRadius: 999,
+      overflow: "hidden",
       alignItems: "center",
       justifyContent: "center",
       backgroundColor: colors.surfaceSecondary,
@@ -2073,6 +2190,81 @@ function createStyles(colors: TeamColors) {
       borderTopWidth: 1,
       borderTopColor: colors.border,
       gap: 6,
+    },
+    advanceActions: {
+      flexDirection: "row",
+      gap: 10,
+      marginTop: 12,
+    },
+    advanceActionButton: {
+      flex: 1,
+      minHeight: 44,
+      alignItems: "center",
+      justifyContent: "center",
+      borderRadius: 12,
+    },
+    advanceRejectButton: {
+      borderWidth: 1,
+      borderColor: colors.danger,
+    },
+    advanceApproveButton: {
+      backgroundColor: colors.success,
+    },
+    advanceApproveText: {
+      color: colors.white,
+      fontSize: 12,
+      fontWeight: "800",
+    },
+    advanceProgress: {
+      marginTop: 6,
+      color: colors.textSecondary,
+      fontSize: 12,
+    },
+    disabledApprovalAction: {
+      opacity: 0.5,
+    },
+    rejectClaimButton: {
+      marginTop: 8,
+      padding: 10,
+      alignItems: "center",
+      borderRadius: 10,
+      borderWidth: 1,
+      borderColor: colors.danger,
+    },
+    rejectClaimText: {
+      color: colors.danger,
+      fontSize: 12,
+      fontWeight: "800",
+    },
+    leaveRangeSection: {
+      gap: 10,
+    },
+    leaveRangeTitle: {
+      color: colors.textPrimary,
+      fontSize: 13,
+      fontWeight: "800",
+    },
+    leaveRangeRow: {
+      flexDirection: "row",
+      flexWrap: "wrap",
+      gap: 8,
+    },
+    leaveRangeField: {
+      flex: 1,
+      gap: 4,
+    },
+    leaveRangeButton: {
+      paddingHorizontal: 10,
+      paddingVertical: 10,
+      borderRadius: 10,
+      borderWidth: 1,
+      borderColor: colors.border,
+      backgroundColor: colors.surface,
+    },
+    leaveRangeButtonText: {
+      color: colors.primary,
+      fontSize: 12,
+      fontWeight: "700",
     },
     detailText: {
       fontSize: 12,

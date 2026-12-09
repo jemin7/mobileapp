@@ -14,6 +14,7 @@ import { Ionicons } from "@expo/vector-icons";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { AppText as Text } from "./InterTypography";
+import { useManagerScope } from "../hooks/useManagerScope";
 import { useTheme } from "../theme/ThemeProvider";
 
 export type HomeSection = "dashboard" | "team" | "reportees";
@@ -42,7 +43,7 @@ const OPTIONS = [
   {
     value: "team",
     label: "My Team",
-    description: "Direct and indirect reportees",
+    description: "Team attendance overview",
     icon: "people-outline" as const,
   },
 ] as const;
@@ -50,6 +51,13 @@ const OPTIONS = [
 export default function HomeSectionMenu({ activeSection, onSelect }: Props) {
   const [visible, setVisible] = useState(false);
   const { colors } = useTheme();
+  const { hasReportees, canUseTeamAttendance } = useManagerScope();
+  const visibleOptions = OPTIONS.filter((option) =>
+    option.value === "dashboard" ||
+    (option.value === "reportees" && (hasReportees || activeSection === "reportees")) ||
+    (option.value === "team" && (canUseTeamAttendance || activeSection === "team")),
+  );
+  const menuHeight = Math.min(MENU_HEIGHT, visibleOptions.length * 64 + 24);
   const styles = createStyles(colors);
 
   const selectSection = (section: HomeSection) => {
@@ -65,7 +73,7 @@ export default function HomeSectionMenu({ activeSection, onSelect }: Props) {
   const topMargin = insets.top + 12;
   const bottomLimit = windowHeight - insets.bottom - 12;
   const menuWidth = Math.min(MENU_WIDTH, Math.max(0, windowWidth - insets.left - insets.right - 24));
-  const top = Math.max(topMargin, Math.min(anchor.bottom, bottomLimit - MENU_HEIGHT));
+  const top = Math.max(topMargin, Math.min(anchor.bottom, bottomLimit - menuHeight));
   const menuPosition = {
     top,
     right: Math.max(
@@ -125,7 +133,7 @@ export default function HomeSectionMenu({ activeSection, onSelect }: Props) {
             style={[styles.menu, menuPosition]}
             contentContainerStyle={styles.menuContent}
           >
-            {OPTIONS.map((option) => {
+            {visibleOptions.map((option) => {
               const selected = activeSection === option.value;
 
               return (
@@ -184,6 +192,7 @@ export default function HomeSectionMenu({ activeSection, onSelect }: Props) {
 
 function createStyles(colors: {
   surface: string;
+  dialogSurface: string;
   surfaceSecondary: string;
   border: string;
   primary: string;
@@ -211,7 +220,7 @@ function createStyles(colors: {
     menu: {
       position: "absolute",
       borderRadius: 20,
-      backgroundColor: colors.surface,
+      backgroundColor: colors.dialogSurface,
       borderWidth: 1,
       borderColor: colors.border,
       elevation: 14,

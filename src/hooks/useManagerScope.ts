@@ -1,6 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 
-import { getManagerScope } from "../api/team";
+import { isCompanyAdmin } from "../api/auth";
+import { employeeModuleAccessOptions, managerScopeOptions } from "./managerQueryOptions";
 import { useAuth } from "../auth/AuthProvider";
 
 export function useManagerScope(enabled = true) {
@@ -9,27 +10,16 @@ export function useManagerScope(enabled = true) {
   const employeeId = user?.employee?.id ?? user?.id ?? null;
 
   const managerScopeQuery = useQuery({
-    queryKey: ["manager-scope", employeeId],
-
-    queryFn: () => {
-      if (!employeeId || !accessToken) {
-        throw new Error("Employee information is unavailable.");
-      }
-
-      return getManagerScope(accessToken);
-    },
-
+    ...managerScopeOptions(employeeId, accessToken),
     enabled: Boolean(enabled && employeeId && accessToken),
-
-    staleTime: 30 * 1000,
-
-    retry: 1,
   });
 
   return {
     data: managerScopeQuery.data ?? null,
 
     hasReportees: managerScopeQuery.data?.hasReportees === true,
+
+    canUseTeamAttendance: managerScopeQuery.data?.canUseTeamAttendance === true,
 
     isLoading: managerScopeQuery.isLoading,
 
@@ -38,5 +28,24 @@ export function useManagerScope(enabled = true) {
     error: managerScopeQuery.error,
 
     refetch: managerScopeQuery.refetch,
+  };
+}
+
+export function useEmployeeModuleAccess(enabled = true) {
+  const { user, accessToken } = useAuth();
+  const employeeId = user?.employee?.id ?? null;
+
+  const accessQuery = useQuery({
+    ...employeeModuleAccessOptions(employeeId, user?.companyID, accessToken),
+    enabled: Boolean(enabled && employeeId && accessToken),
+  });
+
+  return {
+    data: accessQuery.data ?? null,
+    isCompanyOwner: accessQuery.data?.isCompanyOwner === true || isCompanyAdmin(user),
+    isLoading: accessQuery.isLoading,
+    isError: accessQuery.isError,
+    error: accessQuery.error,
+    refetch: accessQuery.refetch,
   };
 }

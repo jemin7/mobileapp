@@ -1,7 +1,8 @@
 import DateTimePicker from "@react-native-community/datetimepicker";
 import { Ionicons } from "@expo/vector-icons";
 import { useRouter } from "expo-router";
-import { useState } from "react";
+import { useRef, useState } from "react";
+import { LeaveSubmissionUnconfirmedError } from "../api/leave";
 import {
   ActivityIndicator,
   Alert,
@@ -26,9 +27,19 @@ import { useTheme } from "../theme/ThemeProvider";
 
 type DateField = "from" | "to" | null;
 
+const LEAVE_TYPES = {
+  Sick: "Sick Leave",
+  Casual: "Casual Leave",
+  ShortLeave: "Short Leave",
+  LoP: "Loss of Pay",
+} as const;
+
+type LeaveType = keyof typeof LEAVE_TYPES;
+
 type LeaveColors = {
   background: string;
   surface: string;
+  dialogSurface: string;
   surfaceSecondary: string;
   textPrimary: string;
   textSecondary: string;
@@ -75,44 +86,44 @@ function countLeaveDays(fromDate: Date | null, toDate: Date | null) {
   return count;
 }
 
-function buildDayStatuses(fromDate: Date, toDate: Date) {
-  const result: { date: string; status: ""; dayType: "Full" }[] = [];
-  const cursor = startOfDay(fromDate);
-  const end = startOfDay(toDate);
-
-  while (cursor <= end) {
-    result.push({
-      date: formatApiDate(cursor),
-      status: "",
-      dayType: "Full",
-    });
-    cursor.setDate(cursor.getDate() + 1);
-  }
-
-  return result;
-}
-
 export default function NewLeaveRequestScreen() {
   const router = useRouter();
   const { colors } = useTheme();
   const { user } = useAuth();
   const createLeaveMutation = useCreateLeaveRequest();
+  const submitting = useRef(false);
+  const [submissionUnconfirmed, setSubmissionUnconfirmed] = useState(false);
   const styles = createStyles(colors);
 
   const [fromDate, setFromDate] = useState<Date | null>(null);
   const [toDate, setToDate] = useState<Date | null>(null);
+  const [customSubject, setCustomSubject] = useState<string | null>(null);
+  const [leaveType, setLeaveType] = useState<LeaveType | null>(null);
+  const [showLeaveTypes, setShowLeaveTypes] = useState(false);
   const [reason, setReason] = useState("");
   const [activeDateField, setActiveDateField] = useState<DateField>(null);
   const [pickerDate, setPickerDate] = useState(new Date());
+
+  const employee = user?.employee;
+  const employeeName = [employee?.firstName?.trim(), employee?.lastName?.trim()]
+    .filter(Boolean)
+    .join(" ") || user?.username || "Employee";
+  const employeeCode = employee?.employeeID?.trim() || user?.username;
+  const employeeLabel = employeeCode ? `${employeeName} (${employeeCode})` : employeeName;
+  const subject = customSubject ?? (
+    leaveType ? `Leave request from ${employeeLabel}` : ""
+  );
 
   const handleBack = () => {
     if (router.canGoBack()) router.back();
     else router.replace("/(tabs)/leave");
   };
 
-  const isFormValid = Boolean(
+  const isFormValid = !submissionUnconfirmed && Boolean(
     fromDate &&
     toDate &&
+    subject.trim().length > 0 &&
+    leaveType &&
     reason.trim().length > 0 &&
     startOfDay(toDate) >= startOfDay(fromDate),
   );
@@ -152,6 +163,7 @@ export default function NewLeaveRequestScreen() {
   };
 
   const handleSubmit = async () => {
+    if (submitting.current || submissionUnconfirmed) return;
     if (!fromDate || !toDate) {
       Alert.alert("Missing dates", "Please select both a start and end date.");
       return;
@@ -164,38 +176,24 @@ export default function NewLeaveRequestScreen() {
       return;
     }
 
+    if (!subject.trim() || !leaveType) {
+      Alert.alert("Missing leave details", "Enter a subject and select a leave type.");
+      return;
+    }
+
     if (!reason.trim()) {
       Alert.alert("Missing reason", "Please enter a reason for your leave.");
       return;
     }
 
-    const manageEmployeeID = user?.employee?.id ?? user?.id;
-    if (
-      user?.companyID == null ||
-      user?.branchesID == null ||
-      manageEmployeeID == null
-    ) {
-      Alert.alert(
-        "Account information missing",
-        "Your employee account is missing the information required to submit a leave request.",
-      );
-      return;
-    }
-
-    const dayStatuses = buildDayStatuses(fromDate, toDate);
-
+    submitting.current = true;
     try {
       await createLeaveMutation.mutateAsync({
-        serviceProviderID: user.serviceProviderID,
-        companyID: user.companyID,
-        branchesID: user.branchesID,
-        manageEmployeeID,
-        appliedLeaveType: "Leave",
         fromDate: formatApiDate(fromDate),
         toDate: formatApiDate(toDate),
+        subject: subject.trim(),
+        appliedLeaveType: leaveType,
         purpose: reason.trim(),
-        dayStatuses: JSON.stringify(dayStatuses),
-        status: "Pending",
       });
 
       Alert.alert(
@@ -204,12 +202,21 @@ export default function NewLeaveRequestScreen() {
         [{ text: "OK", onPress: handleBack }],
       );
     } catch (error) {
+      if (error instanceof LeaveSubmissionUnconfirmedError) {
+        setSubmissionUnconfirmed(true);
+        Alert.alert("Submission not confirmed", error.message, [
+          { text: "View leave history", onPress: () => router.replace("/(tabs)/leave") },
+        ], { cancelable: false });
+        return;
+      }
       Alert.alert(
         "Unable to submit",
         error instanceof Error
           ? error.message
           : "Something went wrong while submitting the leave request.",
       );
+    } finally {
+      submitting.current = false;
     }
   };
 
@@ -338,13 +345,50 @@ export default function NewLeaveRequestScreen() {
                 <Text style={styles.sectionNumberText}>2</Text>
               </View>
               <View style={styles.sectionHeadingText}>
-                <Text style={styles.sectionTitle}>Reason</Text>
+                <Text style={styles.sectionTitle}>Leave details</Text>
                 <Text style={styles.sectionHint}>
-                  Provide a short explanation
+                  Enter the leave type, subject, and reason
                 </Text>
               </View>
             </View>
 
+            <View style={styles.leaveTypeField}>
+              <Pressable
+                style={styles.dateField}
+                onPress={() => setShowLeaveTypes((visible) => !visible)}
+                accessibilityRole="button"
+                accessibilityState={{ expanded: showLeaveTypes }}
+                accessibilityLabel={leaveType ? `Leave type, ${LEAVE_TYPES[leaveType]}` : "Select leave type"}
+              >
+                <Text style={[styles.dateText, !leaveType && styles.placeholderText]}>
+                  {leaveType ? LEAVE_TYPES[leaveType] : "Select leave type"}
+                </Text>
+                <Ionicons name={showLeaveTypes ? "chevron-up" : "chevron-down"} size={19} color={colors.textMuted} />
+              </Pressable>
+              {showLeaveTypes && (Object.keys(LEAVE_TYPES) as LeaveType[]).map((type) => (
+                <Pressable
+                  key={type}
+                  style={[styles.leaveTypeOption, type === leaveType && styles.leaveTypeOptionSelected]}
+                  accessibilityRole="radio"
+                  accessibilityState={{ checked: type === leaveType }}
+                  onPress={() => {
+                    setLeaveType(type);
+                    setShowLeaveTypes(false);
+                  }}
+                >
+                  <Text style={styles.leaveTypeOptionText}>{LEAVE_TYPES[type]}</Text>
+                  {type === leaveType && <Ionicons name="checkmark" size={20} color={colors.primary} />}
+                </Pressable>
+              ))}
+            </View>
+            <TextInput
+              value={subject}
+              onChangeText={setCustomSubject}
+              placeholder="Subject"
+              placeholderTextColor={colors.textMuted}
+              style={[styles.reasonInput, styles.subjectInput]}
+              accessibilityLabel="Leave subject"
+            />
             <TextInput
               value={reason}
               onChangeText={setReason}
@@ -613,6 +657,8 @@ function createStyles(colors: LeaveColors) {
       lineHeight: 22,
       color: colors.textPrimary,
     },
+    subjectInput: { minHeight: 52, marginBottom: 12 },
+    leaveTypeField: { marginBottom: 12 },
     characterCount: {
       marginTop: 7,
       textAlign: "right",
@@ -656,7 +702,7 @@ function createStyles(colors: LeaveColors) {
       paddingBottom: 28,
       borderTopLeftRadius: 26,
       borderTopRightRadius: 26,
-      backgroundColor: colors.surface,
+      backgroundColor: colors.dialogSurface,
     },
     sheetHandle: {
       alignSelf: "center",

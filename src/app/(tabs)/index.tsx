@@ -1,7 +1,11 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import { useFocusEffect, useNavigation, useRouter } from "expo-router";
 import {
+  ActivityIndicator,
+  Animated,
   Pressable,
+  RefreshControl,
   ScrollView,
   StyleSheet,
   View,
@@ -13,12 +17,17 @@ import { SafeAreaView } from "react-native-safe-area-context";
 
 import HomeHeader from "../../components/HomeHeader";
 import AttendanceHero from "../../components/AttendanceHero";
+import LoadingSkeleton from "../../components/LoadingSkeleton";
 
 import DashboardNotifications from "../../components/DashboardNotifications";
-import MyTeamSection from "../../components/MyTeamSection";
-import MyReporteesSection from "../../components/MyReporteesSection";
+import MyTeamSection from "../../components/HomeTeamCards";
+import MyReporteesSection from "../../components/HomeReporteeCards";
 import { AppText as Text } from "../../components/InterTypography";
 import { useManagerScope } from "../../hooks/useManagerScope";
+import { useScreenActive } from "../../hooks/useScreenActive";
+import { companySubscriptionKey, useCompanySubscription } from "../../hooks/useCompanySubscription";
+import { notificationTimelineKey } from "../../hooks/useNotifications";
+import { hasEmployeeMobileAccess, isCompanyAdmin, isMobileAdminAccount } from "../../api/auth";
 import { getEmployeePhotoUri } from "../../api/profile";
 import { useAuth } from "../../auth/AuthProvider";
 import { useEmployeeProfile } from "../../hooks/useEmployeeProfile";
@@ -34,6 +43,10 @@ const HOME_SECTIONS = [
 
 type HomeSection = (typeof HOME_SECTIONS)[number]["id"];
 
+const DASHBOARD_BOTTOM_CLEARANCE = 4;
+const SECTION_TAB_PADDING = 12;
+const SECTION_TAB_GAP = 4;
+
 function getDisplayName(profile: any, authUser: any) {
   const firstName =
     profile?.employeeFirstName ??
@@ -41,7 +54,13 @@ function getDisplayName(profile: any, authUser: any) {
     authUser?.employee?.firstName ??
     "";
 
-  return firstName.trim() || authUser?.username || "Employee";
+  const lastName =
+    profile?.employeeLastName ??
+    profile?.lastName ??
+    authUser?.employee?.lastName ??
+    "";
+
+  return `${firstName.trim()} ${lastName.trim()}`.trim() || authUser?.username || "Employee";
 }
 function getInitials(name: string) {
   const parts = name.trim().split(/\s+/).filter(Boolean);
@@ -56,47 +75,170 @@ function getInitials(name: string) {
 }
 
 export default function HomeScreen() {
+  const { user } = useAuth();
+  return hasEmployeeMobileAccess(user) ? <EmployeeHome /> : <AccountHome />;
+}
+
+function AccountHome() {
+  const router = useRouter();
+  const { user, isRestoringAccess, signOut } = useAuth();
+  const { colors } = useTheme();
+  const companyName = user?.company?.companyName;
+
+  return (
+    <SafeAreaView style={{ flex: 1, backgroundColor: colors.background, padding: 20, gap: 12 }}>
+      <Text style={{ fontSize: 22, fontWeight: "700", color: colors.textPrimary }}>Home</Text>
+      {isRestoringAccess ? (
+        <ActivityIndicator color={colors.primary} accessibilityLabel="Restoring session" />
+      ) : companyName ? (
+        <Text style={{ color: colors.textSecondary }}>{companyName}</Text>
+      ) : null}
+      <Pressable accessibilityRole="button" onPress={() => router.navigate("/profile")} style={{ paddingVertical: 14 }}>
+        <Text style={{ color: colors.primary }}>Profile</Text>
+      </Pressable>
+      <Text style={{ color: colors.textSecondary }}>Link an employee record to use employee features.</Text>
+      <Pressable accessibilityRole="button" onPress={() => void signOut()} style={{ paddingVertical: 14 }}>
+        <Text style={{ color: colors.primary }}>Sign out</Text>
+      </Pressable>
+    </SafeAreaView>
+  );
+}
+
+function EmployeeHome() {
   const router = useRouter();
   const { colors } = useTheme();
   const { user } = useAuth();
   const { profile } = useEmployeeProfile();
-  const { hasReportees } = useManagerScope();
-
+  const { hasModule, isChecking: isCheckingSubscription, isError: subscriptionError } = useCompanySubscription();
+  const showDashboard = hasModule("ATTENDANCE");
+  const managerScope = useManagerScope();
+  const hasReportees = showDashboard && managerScope.hasReportees;
+  const canUseTeamAttendance = showDashboard && managerScope.canUseTeamAttendance;
+  const hasSecondarySections = hasReportees || canUseTeamAttendance;
+  const visibleSections = useMemo(
+    () => [
+      HOME_SECTIONS[0],
+      ...(hasReportees ? [HOME_SECTIONS[1]] : []),
+      ...(canUseTeamAttendance ? [HOME_SECTIONS[2]] : []),
+    ],
+    [hasReportees, canUseTeamAttendance],
+  );
+  const isLoadingManagerScope = showDashboard && managerScope.isLoading;
+  const [isLoadingAttendance, setIsLoadingAttendance] = useState(true);
+  const isScreenActive = useScreenActive();
+  const queryClient = useQueryClient();
+  const pullRefreshInProgress = useRef(false);
+  const [isPullRefreshing, setIsPullRefreshing] = useState(false);
   const [activeSection, setActiveSection] = useState<HomeSection>("dashboard");
+
+  async function handlePullRefresh() {
+    const employeeId = user?.employee?.id ?? user?.id;
+    if (!employeeId || pullRefreshInProgress.current) return;
+
+    pullRefreshInProgress.current = true;
+    setIsPullRefreshing(true);
+    try {
+      const section = hasSecondarySections ? activeSection : "dashboard";
+      const visibleRefreshes: Promise<void>[] = [];
+      const refresh = (queryKey: readonly unknown[], visible = false) => {
+        const request = queryClient.invalidateQueries(
+          { queryKey, exact: true },
+          { cancelRefetch: false },
+        );
+        if (visible) visibleRefreshes.push(request);
+      };
+
+      void queryClient.invalidateQueries(
+        { queryKey: companySubscriptionKey },
+        { cancelRefetch: false },
+      );
+      refresh(["employee-profile", employeeId]);
+      refresh(["manager-scope", employeeId]);
+
+      if (showDashboard) {
+        refresh(["attendance", "today", employeeId], section === "dashboard");
+        refresh(["attendance", "selfcare", user?.employee?.id], section === "dashboard");
+        refresh(notificationTimelineKey(user?.companyID, user?.id), true);
+      }
+
+      if (hasSecondarySections) {
+        // Mark the shared dependency stale before refreshing the manager cards.
+        await queryClient.invalidateQueries({
+          queryKey: ["manager-direct-reportees", employeeId],
+          refetchType: "none",
+        });
+        if (hasReportees) {
+          refresh(["manager-direct-reportees-dashboard", employeeId], section === "reportees");
+          refresh(["leave", "requests", employeeId]);
+        }
+        if (canUseTeamAttendance) {
+          refresh(["manager-team-members", employeeId], section === "team");
+          refresh(["manager-team-late-arrivals", employeeId]);
+        }
+      }
+
+      await Promise.all(visibleRefreshes);
+    } finally {
+      pullRefreshInProgress.current = false;
+      setIsPullRefreshing(false);
+    }
+  }
+  const [visitedSections, setVisitedSections] = useState<Partial<Record<HomeSection, boolean>>>({});
   const [pageWidth, setPageWidth] = useState(0);
   const pagerRef = useRef<ScrollViewInstance>(null);
+  const scrollX = useRef(new Animated.Value(0)).current;
+  const lastPage = Math.max(1, visibleSections.length - 1);
+  const tabWidth = hasSecondarySections
+    ? Math.max(0, (pageWidth - SECTION_TAB_PADDING * 2 - SECTION_TAB_GAP * (visibleSections.length - 1)) / visibleSections.length)
+    : 0;
+  const indicatorX = scrollX.interpolate({
+    inputRange: [0, Math.max(1, pageWidth) * lastPage],
+    outputRange: [0, (tabWidth + SECTION_TAB_GAP) * lastPage],
+    extrapolate: "clamp",
+  });
   const pageIndex = useRef(0);
+  const alignedPageWidth = useRef(0);
   const resetDashboardOnReturn = useRef(false);
-  const displayedSection = hasReportees ? activeSection : "dashboard";
+  const activeSectionIndex = visibleSections.findIndex((item) => item.id === activeSection);
+  const displayedSection: HomeSection = activeSectionIndex >= 0 ? activeSection : "dashboard";
 
   const selectPage = useCallback((index: number) => {
-    const section = HOME_SECTIONS[index];
+    const section = visibleSections[index];
     if (!section || pageIndex.current === index) return;
 
     pageIndex.current = index;
     setActiveSection(section.id);
-  }, []);
+    if (section.id !== "dashboard") {
+      setVisitedSections((current) => current[section.id] ? current : { ...current, [section.id]: true });
+    }
+  }, [visibleSections]);
 
   const resetPage = useCallback(() => {
     pagerRef.current?.scrollTo({ x: 0, animated: false });
+    scrollX.setValue(0);
     selectPage(0);
-  }, [selectPage]);
+  }, [scrollX, selectPage]);
 
   const handlePageScroll = (event: NativeSyntheticEvent<NativeScrollEvent>) => {
     const index = Math.round(event.nativeEvent.contentOffset.x / pageWidth);
-    if (hasReportees && pageWidth > 0) selectPage(index);
+    if (hasSecondarySections && pageWidth > 0) selectPage(index);
   };
 
   useLayoutEffect(() => {
-    if (!hasReportees) {
+    if (!hasSecondarySections || activeSectionIndex < 0) {
+      alignedPageWidth.current = pageWidth;
       resetPage();
-    } else if (pageWidth > 0) {
-      pagerRef.current?.scrollTo({
-        x: pageIndex.current * pageWidth,
-        animated: false,
-      });
+    } else if (
+      pageWidth > 0 &&
+      (alignedPageWidth.current !== pageWidth || pageIndex.current !== activeSectionIndex)
+    ) {
+      alignedPageWidth.current = pageWidth;
+      pageIndex.current = activeSectionIndex;
+      const offset = activeSectionIndex * pageWidth;
+      pagerRef.current?.scrollTo({ x: offset, animated: false });
+      scrollX.setValue(offset);
     }
-  }, [hasReportees, pageWidth, resetPage]);
+  }, [activeSectionIndex, hasSecondarySections, pageWidth, resetPage, scrollX]);
 
   useFocusEffect(
     useCallback(() => {
@@ -119,9 +261,11 @@ export default function HomeScreen() {
     reportees: 0,
     team: 0,
   });
-  const pagerHeight = hasReportees
-    ? Math.max(pageHeights.dashboard, pageHeights.reportees, pageHeights.team)
-    : pageHeights.dashboard;
+  const pagerHeight = Math.max(
+    pageHeights.dashboard,
+    hasReportees ? pageHeights.reportees : 0,
+    canUseTeamAttendance ? pageHeights.team : 0,
+  );
 
   function measurePage(section: HomeSection, height: number) {
     const rounded = Math.ceil(height);
@@ -142,17 +286,40 @@ export default function HomeScreen() {
           initials={initials}
           photoUri={photoUri}
           onProfilePress={() => router.push("/profile")}
-          onCalendarPress={() => router.navigate("/calendar")}
+          onCalendarPress={showDashboard ? () => router.navigate("/calendar") : undefined}
           onDrawerNavigate={() => {
             resetDashboardOnReturn.current = true;
           }}
         />
       </View>
 
-      <View style={styles.sectionContent}>
-        {hasReportees && (
+      <ScrollView
+        style={styles.sectionContent}
+        contentContainerStyle={styles.scrollContent}
+        alwaysBounceVertical
+        nestedScrollEnabled
+        showsVerticalScrollIndicator={false}
+        refreshControl={
+          <RefreshControl
+            refreshing={isPullRefreshing}
+            onRefresh={() => void handlePullRefresh()}
+            tintColor={colors.primary}
+            colors={[colors.primary]}
+          />
+        }
+      >
+        {hasSecondarySections && (
           <View style={styles.sectionTabs}>
-            {HOME_SECTIONS.map((section, index) => {
+            {tabWidth > 0 && (
+              <Animated.View
+                pointerEvents="none"
+                style={[
+                  styles.sectionIndicator,
+                  { width: tabWidth, transform: [{ translateX: indicatorX }] },
+                ]}
+              />
+            )}
+            {visibleSections.map((section, index) => {
               const selected = displayedSection === section.id;
 
               return (
@@ -160,16 +327,19 @@ export default function HomeScreen() {
                   key={section.id}
                   onPress={() => {
                     if (pageWidth > 0) {
+                      selectPage(index);
                       pagerRef.current?.scrollTo({ x: index * pageWidth, animated: true });
                     }
                   }}
                   accessibilityRole="tab"
                   accessibilityState={{ selected }}
-                  style={[styles.sectionTab, selected && styles.activeSectionTab]}
+                  style={styles.sectionTab}
                 >
-                  <Text style={[styles.sectionLabel, selected && styles.activeSectionLabel]}>
-                    {section.label}
-                  </Text>
+                  <View style={styles.sectionTabContent}>
+                    <Text style={[styles.sectionLabel, selected && styles.activeSectionLabel]}>
+                      {section.label}
+                    </Text>
+                  </View>
                 </Pressable>
               );
             })}
@@ -179,10 +349,15 @@ export default function HomeScreen() {
         <View
           onLayout={({ nativeEvent }) => setPageWidth(nativeEvent.layout.width)}
         >
-          {pageWidth > 0 && (
-            <ScrollView
+          {pageWidth > 0 ? (
+            <Animated.ScrollView
               ref={pagerRef}
-              style={[styles.pager, pagerHeight > 0 && { height: pagerHeight }]}
+              onScroll={Animated.event(
+                [{ nativeEvent: { contentOffset: { x: scrollX } } }],
+                { useNativeDriver: true },
+              )}
+              scrollEventThrottle={16}
+              style={[styles.pager, pagerHeight > 0 && { height: pagerHeight + DASHBOARD_BOTTOM_CLEARANCE }]}
               contentContainerStyle={styles.pagerTrack}
               horizontal
               snapToInterval={pageWidth}
@@ -192,10 +367,15 @@ export default function HomeScreen() {
               nestedScrollEnabled
               overScrollMode="never"
               bounces={false}
-              scrollEnabled={hasReportees}
+              scrollEnabled={hasSecondarySections}
               showsHorizontalScrollIndicator={false}
-              onScroll={handlePageScroll}
-              scrollEventThrottle={16}
+              onMomentumScrollEnd={handlePageScroll}
+              onScrollEndDrag={(event) => {
+                const offset = event.nativeEvent.contentOffset.x;
+                if (Math.abs(offset - Math.round(offset / pageWidth) * pageWidth) < 1) {
+                  handlePageScroll(event);
+                }
+              }}
             >
               <View
                 style={[styles.page, styles.dashboardScroll, { width: pageWidth }]}
@@ -203,33 +383,76 @@ export default function HomeScreen() {
                 accessibilityElementsHidden={displayedSection !== "dashboard"}
                 importantForAccessibility={displayedSection === "dashboard" ? "auto" : "no-hide-descendants"}
               >
-                <AttendanceHero />
+                {isScreenActive ? (
+                  isCheckingSubscription ? (
+                    <LoadingSkeleton label="Loading attendance" variant="details" />
+                  ) : subscriptionError ? (
+                    <Text style={{ color: colors.textSecondary }}>
+                      Couldn’t load mobile settings. Pull down to try again.
+                    </Text>
+                  ) : (
+                    <AttendanceHero
+                      captureLocation={showDashboard && hasModule("GEO_MARKING_ATTENDANCE")}
+                      onLoadingChange={setIsLoadingAttendance}
+                    />
+                  )
+                ) : (
+                  <View style={{ height: pageHeights.dashboard }} />
+                )}
               </View>
               {hasReportees && (
-                <>
-                  <View
-                    style={[styles.page, { width: pageWidth }]}
-                    onLayout={({ nativeEvent }) => measurePage("reportees", nativeEvent.layout.height)}
-                    accessibilityElementsHidden={displayedSection !== "reportees"}
-                    importantForAccessibility={displayedSection === "reportees" ? "auto" : "no-hide-descendants"}
-                  >
-                    <MyReporteesSection reservedHeight={pageHeights.dashboard} />
-                  </View>
-                  <View
-                    style={[styles.page, { width: pageWidth }]}
-                    onLayout={({ nativeEvent }) => measurePage("team", nativeEvent.layout.height)}
-                    accessibilityElementsHidden={displayedSection !== "team"}
-                    importantForAccessibility={displayedSection === "team" ? "auto" : "no-hide-descendants"}
-                  >
-                    <MyTeamSection reservedHeight={pageHeights.dashboard} />
-                  </View>
-                </>
+                <View
+                  style={[styles.page, { width: pageWidth }]}
+                  onLayout={({ nativeEvent }) => measurePage("reportees", nativeEvent.layout.height)}
+                  accessibilityElementsHidden={displayedSection !== "reportees"}
+                  importantForAccessibility={displayedSection === "reportees" ? "auto" : "no-hide-descendants"}
+                >
+                  {isScreenActive && visitedSections.reportees ? (
+                    <MyReporteesSection
+                      reservedHeight={pageHeights.dashboard}
+                      onSelectCategory={(category) =>
+                        router.push({ pathname: "/my-reportees/[category]", params: { category } })
+                      }
+                    />
+                  ) : <View style={{ height: pageHeights.reportees }} />}
+                </View>
               )}
-            </ScrollView>
+              {canUseTeamAttendance && (
+                <View
+                  style={[styles.page, { width: pageWidth }]}
+                  onLayout={({ nativeEvent }) => measurePage("team", nativeEvent.layout.height)}
+                  accessibilityElementsHidden={displayedSection !== "team"}
+                  importantForAccessibility={displayedSection === "team" ? "auto" : "no-hide-descendants"}
+                >
+                  {isScreenActive && visitedSections.team ? (
+                    <MyTeamSection
+                      reservedHeight={pageHeights.dashboard}
+                      onSelectCategory={(category) =>
+                        router.push({ pathname: "/my-team/[category]", params: { category } })
+                      }
+                    />
+                  ) : <View style={{ height: pageHeights.team }} />}
+                </View>
+              )}
+            </Animated.ScrollView>
+          ) : (
+            <View style={styles.dashboardScroll}>
+              <LoadingSkeleton label="Loading attendance" variant="details" />
+            </View>
           )}
         </View>
-        <DashboardNotifications includeTeamNotifications={hasReportees} />
-      </View>
+        {showDashboard && <DashboardNotifications
+          includeTeamNotifications={hasSecondarySections}
+          active={isScreenActive}
+          showSkeleton={
+            !isScreenActive ||
+            pageWidth === 0 ||
+            isLoadingManagerScope ||
+            isCheckingSubscription ||
+            isLoadingAttendance
+          }
+        />}
+      </ScrollView>
     </SafeAreaView>
   );
 }
@@ -251,23 +474,36 @@ function createStyles(colors: ReturnType<typeof useTheme>["colors"]) {
       minHeight: 0,
     },
 
+    scrollContent: {
+      flexGrow: 1,
+      paddingBottom: 12,
+    },
+
     sectionTabs: {
       flexDirection: "row",
-      gap: 4,
-      paddingHorizontal: 12,
+      gap: SECTION_TAB_GAP,
+      paddingHorizontal: SECTION_TAB_PADDING,
       marginBottom: 6,
+    },
+    sectionIndicator: {
+      position: "absolute",
+      top: 6,
+      bottom: 6,
+      left: SECTION_TAB_PADDING,
+      borderRadius: 999,
+      backgroundColor: colors.primaryLight,
     },
     sectionTab: {
       flex: 1,
       minWidth: 0,
       minHeight: 44,
       justifyContent: "center",
-      paddingHorizontal: 4,
-      paddingVertical: 6,
-      borderRadius: 10,
     },
-    activeSectionTab: {
-      backgroundColor: colors.primaryLight,
+    sectionTabContent: {
+      minHeight: 32,
+      justifyContent: "center",
+      paddingHorizontal: 4,
+      paddingVertical: 4,
     },
     sectionLabel: {
       textAlign: "center",
@@ -285,6 +521,7 @@ function createStyles(colors: ReturnType<typeof useTheme>["colors"]) {
     },
     pagerTrack: {
       alignItems: "flex-start",
+      paddingBottom: DASHBOARD_BOTTOM_CLEARANCE,
     },
     page: {
       flexShrink: 0,

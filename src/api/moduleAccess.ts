@@ -1,14 +1,16 @@
 import { apiRequest } from "./client";
 
-export type CompanyModuleAccess = {
-  companyId: number | null;
-  subscriptionRequired: boolean;
-  subscriptionStatus: string | null;
-  subscriptionValidFrom: string | null;
-  subscriptionValidTo: string | null;
-  isSubscriptionExempt: boolean;
-  modules: string[];
-};
+export type MobileModule =
+  | "ATTENDANCE"
+  | "GEO_MARKING_ATTENDANCE"
+  | "GEO_ROUTE_ATTENDANCE"
+  | "OVERTIME"
+  | "NOTICE"
+  | "REIMBURSEMENT"
+  | "PAYROLL"
+  | "CHAT"
+  | "TASK"
+  | "SITE_VISIT_TASK";
 
 export type EmployeeModulePermission = {
   moduleKey: string;
@@ -29,11 +31,19 @@ export type EmployeeModuleAccess = {
   hasAnyCompanyAccess: boolean;
 };
 
-export function getCompanyModuleAccess(token: string | null) {
-  return apiRequest<CompanyModuleAccess>("/company-access/me", {
+export async function getMobileSettings(token: string | null) {
+  const settings = await apiRequest<{ mobileModules: MobileModule[] }>("/subscription/mobile-settings", {
     method: "GET",
+    cache: "no-store",
     token,
   });
+
+  if (!settings || !Array.isArray(settings.mobileModules) ||
+      settings.mobileModules.some((module) => typeof module !== "string")) {
+    throw new Error("The server returned invalid mobile settings.");
+  }
+
+  return settings;
 }
 
 export function getEmployeeModuleAccess(token: string | null) {

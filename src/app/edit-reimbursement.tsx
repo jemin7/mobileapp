@@ -6,6 +6,9 @@ import { Ionicons } from "@expo/vector-icons";
 import { useLocalSearchParams, useRouter } from "expo-router";
 
 import { useEffect, useState } from "react";
+import * as DocumentPicker from "expo-document-picker";
+import { uploadReimbursementReceipt } from "../api/reimbursement";
+import { useAuth } from "../auth/AuthProvider";
 import {
   ActivityIndicator,
   Alert,
@@ -18,6 +21,7 @@ import {
   View,
 } from "react-native";
 import LoadingSkeleton from "../components/LoadingSkeleton";
+import ReimbursementReceiptPreview from "../components/ReimbursementReceiptPreview";
 
 import { AppText as Text, AppTextInput as TextInput } from "../components/InterTypography";
 import { SafeAreaView } from "react-native-safe-area-context";
@@ -25,6 +29,7 @@ import { SafeAreaView } from "react-native-safe-area-context";
 import { useReimbursement, useUpdateReimbursement } from "../hooks/useReimbursement";
 
 import { useTheme } from "../theme/ThemeProvider";
+import EmployeeFeatureGate from "../components/EmployeeFeatureGate";
 
 type ReimbursementItemForm = {
   localId: string;
@@ -34,6 +39,7 @@ type ReimbursementItemForm = {
   amount: string;
 
   description: string;
+  receipts?: { name: string; url: string }[];
 };
 
 const REIMBURSEMENT_TYPES = [
@@ -120,7 +126,15 @@ function createLocalId() {
   return `${Date.now()}-${Math.random()}`;
 }
 
-export default function EditReimbursementScreen() {
+export default function EditReimbursementScreenRoute() {
+  return (
+    <EmployeeFeatureGate feature="reimbursement">
+      <EditReimbursementScreen />
+    </EmployeeFeatureGate>
+  );
+}
+
+function EditReimbursementScreen() {
   const router = useRouter();
 
   const { colors } = useTheme();
@@ -158,6 +172,8 @@ export default function EditReimbursementScreen() {
   } = useReimbursement(Number.isFinite(reimbursementId) ? reimbursementId : undefined);
 
   const updateMutation = useUpdateReimbursement();
+  const { accessToken } = useAuth();
+  const [uploadingReceiptId, setUploadingReceiptId] = useState<string | null>(null);
 
   const [date, setDate] = useState<Date | null>(null);
 
@@ -183,6 +199,8 @@ export default function EditReimbursementScreen() {
         amount: item.amount ?? "",
 
         description: item.description ?? "",
+        receipts: (item.receiptUrls?.length ? item.receiptUrls : item.attachment ? [item.attachment] : [])
+          .map((url, index) => ({ name: `Receipt ${index + 1}`, url })),
       })),
     );
   }, [reimbursement]);
@@ -195,6 +213,37 @@ export default function EditReimbursementScreen() {
     setItems((current) =>
       current.map((item) => (item.localId === localId ? { ...item, ...changes } : item)),
     );
+  };
+
+  const pickReceipt = async (localId: string) => {
+    if (uploadingReceiptId || updateMutation.isPending || !accessToken) return;
+
+    setUploadingReceiptId(localId);
+    try {
+      const result = await DocumentPicker.getDocumentAsync({
+        type: ["image/*", "application/pdf"],
+        copyToCacheDirectory: Platform.OS !== "android",
+        multiple: true,
+      });
+      if (result.canceled) return;
+
+      if (result.assets.some((file) => (file.size ?? 0) > 10 * 1024 * 1024)) {
+        throw new Error("Each receipt must be 10 MB or smaller.");
+      }
+
+      for (const file of result.assets) {
+        const url = await uploadReimbursementReceipt(file, accessToken);
+        setItems((current) => current.map((item) =>
+          item.localId === localId
+            ? { ...item, receipts: [...(item.receipts ?? []), { name: file.name, url }] }
+            : item,
+        ));
+      }
+    } catch (error) {
+      Alert.alert("Unable to attach receipt", error instanceof Error ? error.message : "Please try again.");
+    } finally {
+      setUploadingReceiptId(null);
+    }
   };
 
   const removeItem = (localId: string) => {
@@ -224,7 +273,7 @@ export default function EditReimbursementScreen() {
   };
 
   const handleSubmit = async () => {
-    if (!reimbursement) {
+    if (!reimbursement || uploadingReceiptId || updateMutation.isPending) {
       return;
     }
 
@@ -280,6 +329,7 @@ export default function EditReimbursementScreen() {
       amount: Number(item.amount).toFixed(2),
 
       description: item.description.trim(),
+      receiptUrls: item.receipts?.map((receipt) => receipt.url) ?? [],
     }));
 
     const hasInvalidAmount = normalizedItems.some(
@@ -297,8 +347,10 @@ export default function EditReimbursementScreen() {
     }
 
     try {
-      await updateMutation.mutateAsync({
+      const receiptIssue = await updateMutation.mutateAsync({
         id: reimbursement.id,
+        verifyReceipts: reimbursement.items.some((item) => item.attachment) ||
+          normalizedItems.some((item) => item.receiptUrls.length > 0),
 
         data: {
           date: formatDateForApi(date),
@@ -312,7 +364,7 @@ export default function EditReimbursementScreen() {
       Alert.alert(
         "Updated",
 
-        "Your reimbursement request has been updated successfully.",
+        receiptIssue ?? "Your reimbursement request has been updated successfully.",
 
         [
           {
@@ -538,6 +590,43 @@ export default function EditReimbursementScreen() {
                     textAlignVertical="top"
                     style={styles.descriptionInput}
                   />
+
+                  <Text style={styles.label}>Receipts (optional)</Text>
+                  <Pressable
+                    style={styles.addItemButton}
+                    onPress={() => void pickReceipt(item.localId)}
+                    disabled={uploadingReceiptId !== null || updateMutation.isPending}
+                    accessibilityRole="button"
+                    accessibilityLabel={`Attach receipt for expense ${index + 1}`}
+                  >
+                    {uploadingReceiptId === item.localId ? (
+                      <ActivityIndicator size="small" color={colors.primary} />
+                    ) : (
+                      <Ionicons name="attach-outline" size={20} color={colors.primary} />
+                    )}
+                    <Text style={styles.addItemText}>
+                      {uploadingReceiptId === item.localId ? "Uploading…" : "Add receipts"}
+                    </Text>
+                  </Pressable>
+                  {item.receipts?.map((receipt, receiptIndex) => (
+                    <View key={receipt.url} style={styles.receiptRow}>
+                      <View style={styles.receiptInfo}>
+                        <Text style={styles.receiptName} numberOfLines={1}>{receipt.name}</Text>
+                        <ReimbursementReceiptPreview attachment={receipt.url} />
+                      </View>
+                      <Pressable
+                        onPress={() => updateItem(item.localId, {
+                          receipts: item.receipts?.filter((entry) => entry.url !== receipt.url),
+                        })}
+                        disabled={uploadingReceiptId !== null || updateMutation.isPending}
+                        accessibilityRole="button"
+                        accessibilityLabel={`Remove receipt ${receiptIndex + 1} for expense ${index + 1}`}
+                        hitSlop={8}
+                      >
+                        <Ionicons name="close-circle-outline" size={24} color={colors.textSecondary} />
+                      </Pressable>
+                    </View>
+                  ))}
                 </View>
               ))}
             </View>
@@ -550,9 +639,12 @@ export default function EditReimbursementScreen() {
           </View>
 
           <Pressable
-            style={[styles.submitButton, updateMutation.isPending && styles.disabledButton]}
+            style={[
+              styles.submitButton,
+              (updateMutation.isPending || uploadingReceiptId !== null) && styles.disabledButton,
+            ]}
             onPress={handleSubmit}
-            disabled={updateMutation.isPending}
+            disabled={updateMutation.isPending || uploadingReceiptId !== null}
           >
             {updateMutation.isPending ? (
               <>
@@ -668,6 +760,7 @@ function createStyles(colors: {
   background: string;
 
   surface: string;
+  dialogSurface: string;
 
   surfaceSecondary: string;
 
@@ -998,6 +1091,19 @@ function createStyles(colors: {
       lineHeight: 20,
     },
 
+    receiptRow: {
+      flexDirection: "row",
+      alignItems: "center",
+      gap: 8,
+      marginTop: 8,
+    },
+    receiptInfo: {
+      flex: 1,
+    },
+    receiptName: {
+      color: colors.textSecondary,
+      fontSize: 13,
+    },
     addItemButton: {
       minHeight: 50,
 
@@ -1071,7 +1177,7 @@ function createStyles(colors: {
     },
 
     modalCard: {
-      backgroundColor: colors.surface,
+      backgroundColor: colors.dialogSurface,
 
       borderTopLeftRadius: 24,
 

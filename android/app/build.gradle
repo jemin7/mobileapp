@@ -1,6 +1,7 @@
 apply plugin: "com.android.application"
 apply plugin: "org.jetbrains.kotlin.android"
 apply plugin: "com.facebook.react"
+apply plugin: "com.google.gms.google-services"
 
 def projectRoot = rootDir.getAbsoluteFile().getParentFile().getAbsolutePath()
 
@@ -81,28 +82,15 @@ def enableMinifyInReleaseBuilds = (findProperty('android.enableMinifyInReleaseBu
  */
 def jscFlavor = 'io.github.react-native-community:jsc-android:2026004.+'
 
-def launcherIconRoot = layout.buildDirectory.dir('generated/launcher-icons')
-def launcherIconRes = launcherIconRoot.map { it.dir('android/app/src/main/res') }
-def launcherIconScript = rootProject.file('generate-launcher-icons.cjs')
-
-def generateLauncherIcons = tasks.register('generateLauncherIcons', Exec) {
-    inputs.file(launcherIconScript)
-    inputs.file(rootProject.file('../app.json'))
-    inputs.dir(rootProject.file('../assets/images'))
-    outputs.dir(launcherIconRes)
-
-    commandLine 'node', launcherIconScript.absolutePath, launcherIconRoot.get().asFile.absolutePath
-}
-
 android {
     ndkVersion rootProject.ext.ndkVersion
 
     buildToolsVersion rootProject.ext.buildToolsVersion
     compileSdk rootProject.ext.compileSdkVersion
 
-    namespace 'com.jemindevloper.HRMS'
+    namespace 'com.entimehr.app'
     defaultConfig {
-        applicationId 'com.jemindevloper.HRMS'
+        applicationId 'com.entimehr.app'
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
         versionCode 1
@@ -134,10 +122,6 @@ android {
             crunchPngs enablePngCrunchInRelease.toBoolean()
         }
     }
-    sourceSets {
-        debug.res.srcDir(launcherIconRes.get().asFile)
-        release.res.srcDir(launcherIconRes.get().asFile)
-    }
     packagingOptions {
         jniLibs {
             def enableLegacyPackaging = findProperty('expo.useLegacyPackaging') ?: 'false'
@@ -147,10 +131,6 @@ android {
     androidResources {
         ignoreAssetsPattern '!.svn:!.git:!.ds_store:!*.scc:!CVS:!thumbs.db:!picasa.ini:!*~'
     }
-}
-
-tasks.named('preBuild') {
-    dependsOn(generateLauncherIcons)
 }
 
 // Apply static values from `gradle.properties` to the `android.packagingOptions`

@@ -1,9 +1,12 @@
-import { useState } from "react";
+import { useCallback, useState } from "react";
 import { Ionicons } from "@expo/vector-icons";
-import { useRouter } from "expo-router";
+import CursorListFooter from "../../components/CursorListFooter";
+import { useStatusSwipe } from "../../hooks/useStatusSwipe";
+import { useFocusEffect, useRouter } from "expo-router";
 import {
   ActivityIndicator,
   Pressable,
+  RefreshControl,
   ScrollView,
   StyleSheet,
   View,
@@ -13,7 +16,9 @@ import LoadingSkeleton from "../../components/LoadingSkeleton";
 import { AppText as Text } from "../../components/InterTypography";
 import { SafeAreaView } from "react-native-safe-area-context";
 
-import { useLeaveBalance, useLeaveRequests } from "../../hooks/useLeave";
+import { formatLeaveType } from "../../api/leave";
+import { useAttendanceSelfcare } from "../../hooks/useAttendance";
+import { useLeaveBalance, usePagedLeaveRequests } from "../../hooks/useLeave";
 import { useTheme } from "../../theme/ThemeProvider";
 
 type LeaveColors = {
@@ -35,14 +40,16 @@ type LeaveColors = {
   white: string;
 };
 
-type LeaveFilter = "Pending" | "Approved" | "Consumed" | "Rejected";
+const LEAVE_FILTERS = ["Pending", "Approved", "Consumed", "Rejected"] as const;
+type LeaveFilter = (typeof LEAVE_FILTERS)[number];
 
 export default function LeaveScreen() {
   const router = useRouter();
   const { colors } = useTheme();
 
   const [selectedFilter, setSelectedFilter] = useState<LeaveFilter>("Pending");
-
+  const [isPullRefreshing, setIsPullRefreshing] = useState(false);
+  const { data: selfcare } = useAttendanceSelfcare();
 
   const styles = createStyles(colors);
 
@@ -50,18 +57,48 @@ export default function LeaveScreen() {
     data: leaveRequests = [],
     isLoading: requestsLoading,
     isError: requestsError,
+    isEnabled: requestsEnabled,
     refetch: refetchRequests,
     isFetching: requestsFetching,
-  } = useLeaveRequests();
+    hasNextPage,
+    isFetchingNextPage,
+    isFetchNextPageError,
+    loadMore,
+    onListScroll,
+    refreshFirstPage,
+  } = usePagedLeaveRequests();
 
   const {
     data: leaveBalance,
     isLoading: balanceLoading,
     isError: balanceError,
+    isEnabled: balanceEnabled,
     error: balanceErrorDetails,
     refetch: refetchBalance,
     isFetching: balanceFetching,
-  } = useLeaveBalance();
+  } = useLeaveBalance(selfcare?.pwaShowLeaveBalance !== false);
+
+  const refreshLeave = useCallback(async () => {
+    await Promise.all([
+      requestsEnabled ? refetchRequests({ cancelRefetch: false }) : undefined,
+      balanceEnabled ? refetchBalance({ cancelRefetch: false }) : undefined,
+    ]);
+  }, [requestsEnabled, balanceEnabled, refetchRequests, refetchBalance]);
+
+  useFocusEffect(
+    useCallback(() => {
+      void refreshLeave();
+    }, [refreshLeave]),
+  );
+
+  const handlePullRefresh = async () => {
+    setIsPullRefreshing(true);
+    try {
+      await Promise.all([refreshFirstPage(), balanceEnabled ? refetchBalance({ cancelRefetch: false }) : undefined]);
+    } finally {
+      setIsPullRefreshing(false);
+    }
+  };
 
   const today = new Date();
   const todayKey = `${today.getFullYear()}-${String(
@@ -115,13 +152,24 @@ export default function LeaveScreen() {
   };
 
   const openNewRequest = () => router.push("/new-leave-request");
+  const statusSwipe = useStatusSwipe(LEAVE_FILTERS, selectedFilter, setSelectedFilter, leaveRequests.length > 0);
 
   return (
     <SafeAreaView style={styles.safeArea} edges={["top", "left", "right"]}>
-      <View style={styles.container}>
+      <View style={styles.container} {...statusSwipe}>
         <ScrollView
           showsVerticalScrollIndicator={false}
           contentContainerStyle={styles.content}
+          onScroll={onListScroll}
+          scrollEventThrottle={32}
+          refreshControl={
+            <RefreshControl
+              refreshing={isPullRefreshing}
+              onRefresh={() => void handlePullRefresh()}
+              tintColor={colors.primary}
+              colors={[colors.primary]}
+            />
+          }
         >
           <View style={styles.header}>
             <View style={styles.headerIcon}>
@@ -136,76 +184,72 @@ export default function LeaveScreen() {
             </View>
           </View>
 
-          <View style={styles.section}>
-            <View style={styles.sectionHeader}>
-              <View>
-                <Text style={styles.sectionTitle}>Leave balance</Text>
+          {selfcare?.pwaShowLeaveBalance !== false && (
+            <View style={styles.section}>
+              <View style={styles.sectionHeader}>
+                <View>
+                  <Text style={styles.sectionTitle}>Leave balance</Text>
+                </View>
               </View>
-              {balanceFetching && !balanceLoading ? (
-                <ActivityIndicator size="small" color={colors.primary} />
-              ) : null}
-            </View>
 
-            {balanceLoading ? (
-              <LoadingSkeleton label="Loading leave balance" variant="metrics" count={4} />
-            ) : balanceError ? (
-              <StateCard
-                icon="cloud-offline-outline"
-                title="Unable to load leave balance"
-                message={balanceErrorDetails?.message?.trim() || "Check your connection and try again."}
-                actionLabel="Try again"
-                onAction={() => void refetchBalance()}
-                loading={balanceFetching}
-                colors={colors}
-              />
-            ) : !leaveBalance || Object.keys(leaveBalance).length === 0 ? (
-              <StateCard
-                icon="wallet-outline"
-                title="No leave balance available"
-                message="Leave balance information isn't available for this account yet."
-                colors={colors}
-              />
-            ) : (
-              <View style={styles.balanceGrid}>
-                <BalanceCard
-                  label="Sick"
-                  value={getBalanceValue(leaveBalance, [
-                    "sick",
-                    "sickLeave",
-                    "Sick",
-                  ])}
+              {balanceLoading ? (
+                <LoadingSkeleton label="Loading leave balance" variant="metrics" count={4} />
+              ) : balanceError ? (
+                <StateCard
+                  icon="cloud-offline-outline"
+                  title="Unable to load leave balance"
+                  message={balanceErrorDetails?.message?.trim() || "Check your connection and try again."}
+                  actionLabel="Try again"
+                  onAction={() => void refetchBalance()}
+                  loading={balanceFetching}
                   colors={colors}
                 />
-                <BalanceCard
-                  label="Casual"
-                  value={getBalanceValue(leaveBalance, [
-                    "casual",
-                    "casualLeave",
-                    "Casual",
-                  ])}
+              ) : !leaveBalance || Object.keys(leaveBalance).length === 0 ? (
+                <StateCard
+                  icon="wallet-outline"
+                  title="No leave balance available"
+                  message="Leave balance information isn't available for this account yet."
                   colors={colors}
                 />
-                <BalanceCard
-                  label="Privileged"
-                  value={getBalanceValue(leaveBalance, [
-                    "privileged",
-                    "privilegedLeave",
-                    "Privileged",
-                  ])}
-                  colors={colors}
-                />
-              </View>
-            )}
-          </View>
+              ) : (
+                <View style={styles.balanceGrid}>
+                  <BalanceCard
+                    label="Sick"
+                    value={getBalanceValue(leaveBalance, [
+                      "sick",
+                      "sickLeave",
+                      "Sick",
+                    ])}
+                    colors={colors}
+                  />
+                  <BalanceCard
+                    label="Casual"
+                    value={getBalanceValue(leaveBalance, [
+                      "casual",
+                      "casualLeave",
+                      "Casual",
+                    ])}
+                    colors={colors}
+                  />
+                  <BalanceCard
+                    label="Privileged"
+                    value={getBalanceValue(leaveBalance, [
+                      "privileged",
+                      "privilegedLeave",
+                      "Privileged",
+                    ])}
+                    colors={colors}
+                  />
+                </View>
+              )}
+            </View>
+          )}
 
           <View style={styles.section}>
             <View style={styles.sectionHeader}>
               <View>
                 <Text style={styles.sectionTitle}>Leave requests</Text>
               </View>
-              {requestsFetching && !requestsLoading ? (
-                <ActivityIndicator size="small" color={colors.primary} />
-              ) : null}
             </View>
             {requestsLoading ? (
               <LoadingSkeleton label="Loading leave requests" variant="cards" />
@@ -231,9 +275,7 @@ export default function LeaveScreen() {
             ) : (
               <>
                 <View style={styles.filterRow}>
-                  {(
-                    ["Pending", "Approved", "Consumed", "Rejected"] as const
-                  ).map((filter) => {
+                  {LEAVE_FILTERS.map((filter) => {
                     const active = selectedFilter === filter;
                     const count = leaveFilterCounts[filter];
 
@@ -287,6 +329,7 @@ export default function LeaveScreen() {
                 ) : (
                   <View style={styles.requestList}>
                     {filteredLeaveRequests.map((request) => {
+                      const cardStatus = selectedFilter === "Consumed" ? "Consumed" : request.status;
                       const fromDate = formatLeaveDate(request.fromDate);
                       const toDate = formatLeaveDate(request.toDate);
                       const dateText =
@@ -308,7 +351,7 @@ export default function LeaveScreen() {
                             })
                           }
                           accessibilityRole="button"
-                          accessibilityLabel={`${formatLeaveType(request.type)}, ${request.status}, ${dateText}`}
+                          accessibilityLabel={`${formatLeaveType(request.type)}, ${cardStatus}, ${dateText}`}
                         >
                           <View style={styles.requestIcon}>
                             <Ionicons
@@ -327,7 +370,7 @@ export default function LeaveScreen() {
                                 {formatLeaveType(request.type)}
                               </Text>
                               <StatusPill
-                                status={request.status}
+                                status={cardStatus}
                                 colors={colors}
                               />
                             </View>
@@ -355,6 +398,7 @@ export default function LeaveScreen() {
               </>
             )}
           </View>
+          <CursorListFooter hasMore={hasNextPage} loading={isFetchingNextPage} failed={isFetchNextPageError} onLoadMore={loadMore} />
         </ScrollView>
 
         <Pressable
@@ -480,6 +524,9 @@ function StatusPill({
   if (normalized === "pending" || normalized === "revokepending") {
     backgroundColor = colors.warningBackground;
     textColor = colors.warning;
+  } else if (normalized === "consumed") {
+    backgroundColor = colors.primaryLight;
+    textColor = colors.primary;
   } else if (
     normalized === "approved" ||
     normalized === "accepted" ||
@@ -499,28 +546,6 @@ function StatusPill({
       </Text>
     </View>
   );
-}
-
-function formatLeaveType(type: string) {
-  const normalized = type.trim().toLowerCase();
-
-  switch (normalized) {
-    case "sick":
-      return "Sick Leave";
-    case "casual":
-      return "Casual Leave";
-    case "privileged":
-      return "Privileged Leave";
-    case "compoff":
-    case "comp off":
-      return "Comp Off";
-    case "mtl":
-      return "Maternity Leave";
-    case "ptl":
-      return "Paternity Leave";
-    default:
-      return type;
-  }
 }
 
 function formatLeaveDate(value: string) {
@@ -632,9 +657,11 @@ function createStyles(colors: LeaveColors) {
       minWidth: 15,
       height: 15,
       paddingHorizontal: 2,
-      borderRadius: 8,
+      borderRadius: 999,
+      overflow: "hidden",
       alignItems: "center",
       justifyContent: "center",
+      backgroundColor: colors.surfaceSecondary,
     },
     filterCountBadgeActive: {
       backgroundColor: colors.white,

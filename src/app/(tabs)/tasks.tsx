@@ -1,11 +1,12 @@
 
 import { Ionicons } from "@expo/vector-icons";
+import { useStatusSwipe } from "../../hooks/useStatusSwipe";
 import { useRouter } from "expo-router";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
   ActivityIndicator,
   Pressable,
-  ScrollView,
+  FlatList,
   StyleSheet,
   View,
 } from "react-native";
@@ -18,7 +19,7 @@ import {
 import { SafeAreaView } from "react-native-safe-area-context";
 
 import type { TaskProject } from "../../api/tasks";
-import { useTasks } from "../../hooks/useTasks";
+import { useTaskCreationPermissions, useTasks } from "../../hooks/useTasks";
 import { useTheme } from "../../theme/ThemeProvider";
 import { useManagerScope } from "../../hooks/useManagerScope";
 
@@ -30,6 +31,7 @@ const TASK_STATUSES: TaskStatus[] = [
   "Work In Progress",
   "Reopened",
 ];
+const TASK_STATUS_FILTERS = [null, ...TASK_STATUSES];
 
 function formatDate(value?: string | null) {
   if (!value) return null;
@@ -95,21 +97,33 @@ export default function TasksScreen() {
   const router = useRouter();
   const { colors } = useTheme();
   const { hasReportees } = useManagerScope();
+  const { canCreate } = useTaskCreationPermissions(hasReportees);
   const [searchQuery, setSearchQuery] = useState("");
+  const [serverSearch, setServerSearch] = useState("");
+  useEffect(() => {
+    const timer = setTimeout(() => setServerSearch(searchQuery.trim()), 250);
+    return () => clearTimeout(timer);
+  }, [searchQuery]);
   const [selectedStatus, setSelectedStatus] = useState<TaskStatus | null>(null);
+  const statusSwipe = useStatusSwipe(TASK_STATUS_FILTERS, selectedStatus, setSelectedStatus);
 
-  const { data, error, isError, isLoading, isRefetching, refetch } = useTasks({
+  const {
+    data, error, isError, isLoading, isRefetching, refetch,
+    hasNextPage, isFetching, isFetchingNextPage, isFetchNextPageError, fetchNextPage,
+  } = useTasks({
     assignedToMe: !hasReportees,
-    search: searchQuery,
+    search: serverSearch,
     status:
       selectedStatus === "Reopened" ? "Reopen" : (selectedStatus ?? undefined),
 
-    page: 1,
-    limit: 50,
+    limit: 20,
   });
 
   const tasks = data?.items ?? [];
   const styles = createStyles(colors);
+  const loadMore = () => {
+    if (hasNextPage && !isFetching) void fetchNextPage({ cancelRefetch: false });
+  };
 
   const handleBack = () => {
     if (router.canGoBack()) router.back();
@@ -118,7 +132,7 @@ export default function TasksScreen() {
 
   return (
     <SafeAreaView style={styles.safeArea} edges={["top", "left", "right"]}>
-      <View style={styles.container}>
+      <View style={styles.container} {...statusSwipe}>
         <View style={styles.header}>
           <Pressable
             onPress={handleBack}
@@ -136,26 +150,37 @@ export default function TasksScreen() {
               {hasReportees ? "Team Tasks" : "My Tasks"}
             </Text>
           </View>
-          {hasReportees ? (
-            <Pressable
-              onPress={() => router.push("/create-task")}
-              style={({ pressed }) => [
-                styles.createTaskButton,
-                pressed && styles.pressed,
-              ]}
-              accessibilityRole="button"
-              accessibilityLabel="Create task"
-            >
-              <Ionicons name="add" size={23} color={colors.white} />
-            </Pressable>
-          ) : null}
         </View>
 
-        <ScrollView
+        <FlatList
+          data={tasks}
+          keyExtractor={(task) => String(task.id)}
+          renderItem={({ item: task }) => (
+                <TaskCard
+                  task={task}
+                  colors={colors}
+                  onPress={() =>
+                    router.push({
+                      pathname: "/task-details",
+                      params: { task: JSON.stringify(task) },
+                    })
+                  }
+                  onChat={() =>
+                    router.push({
+                      pathname: "/task-remark",
+                      params: { task: JSON.stringify(task) },
+                    })
+                  }
+                />
+          )}
+          ItemSeparatorComponent={() => <View style={{ height: 10 }} />}
           showsVerticalScrollIndicator={false}
           keyboardShouldPersistTaps="handled"
-          contentContainerStyle={styles.content}
-        >
+          onEndReached={isFetchNextPageError ? undefined : loadMore}
+          onEndReachedThreshold={0.4}
+          contentContainerStyle={[styles.content, canCreate && styles.contentWithCreateButton]}
+          ListHeaderComponent={
+            <>
           <View style={styles.searchContainer}>
             <Ionicons
               name="search-outline"
@@ -263,10 +288,12 @@ export default function TasksScreen() {
               </View>
             )}
           </View>
-
-          {isLoading ? (
+            </>
+          }
+          ListEmptyComponent={
+          isLoading ? (
             <LoadingSkeleton label="Loading tasks" variant="cards" />
-          ) : isError ? (
+          ) : isError && tasks.length === 0 ? (
             <View style={styles.stateCard}>
               <View style={styles.stateIconContainer}>
                 <Ionicons
@@ -301,7 +328,7 @@ export default function TasksScreen() {
                 )}
               </Pressable>
             </View>
-          ) : tasks.length === 0 ? (
+          ) : (
             <View style={styles.stateCard}>
               <View style={styles.stateIconContainer}>
                 <Ionicons
@@ -332,35 +359,33 @@ export default function TasksScreen() {
                 </Pressable>
               ) : null}
             </View>
-          ) : (
-            <View style={styles.taskList}>
-              {tasks.map((task) => (
-                <TaskCard
-                  key={String(task.id)}
-                  task={task}
-                  colors={colors}
-                  onPress={() =>
-                    router.push({
-                      pathname: "/task-details",
-                      params: { task: JSON.stringify(task) },
-                    })
-                  }
-                  onChat={() =>
-                    router.push({
-                      pathname: "/task-chat",
-                      params: { task: JSON.stringify(task) },
-                    })
-                  }
-                />
-              ))}
-              {data && data.total > tasks.length && (
-                <Text style={styles.paginationNote}>
-                  Showing {tasks.length} of {data.total} tasks.
-                </Text>
-              )}
-            </View>
-          )}
-        </ScrollView>
+
+            )
+          }
+          ListFooterComponent={isFetchingNextPage ? (
+                <ActivityIndicator color={colors.primary} accessibilityLabel="Loading more tasks" />
+              ) : hasNextPage ? (
+                <Pressable onPress={loadMore} disabled={isFetching} accessibilityRole="button">
+                  <Text style={styles.paginationNote}>
+                    {isFetchNextPageError ? "Retry loading more tasks" : "Load more tasks"}
+                  </Text>
+                </Pressable>
+              ) : undefined}
+        />
+
+        {canCreate ? (
+          <Pressable
+            onPress={() => router.push("/create-task")}
+            style={({ pressed }) => [
+              styles.createTaskButton,
+              pressed && styles.createTaskButtonPressed,
+            ]}
+            accessibilityRole="button"
+            accessibilityLabel="Create task"
+          >
+            <Ionicons name="add" size={28} color={colors.white} />
+          </Pressable>
+        ) : null}
       </View>
     </SafeAreaView>
   );
@@ -394,6 +419,8 @@ function TaskCard({
   };
 }) {
   const title = task.taskName?.trim() || "Untitled task";
+  const customerName = task.customer?.customerName?.trim() || task.customerName?.trim();
+  const siteName = task.site?.branchName?.trim() || task.siteName?.trim();
   const statusLabel = getTaskStatusLabel(task.status);
   const dueDate = formatDate(task.dueAt ?? task.dueDate);
   const styles = createTaskCardStyles(colors);
@@ -410,12 +437,18 @@ function TaskCard({
             pressed && { opacity: 0.75 },
           ]}
           accessibilityRole="button"
-          accessibilityLabel={`Open task ${title}`}
+          accessibilityLabel={[`Open task ${title}`, customerName, siteName].filter(Boolean).join(", ")}
         >
           <View style={styles.taskTitleContainer}>
             <Text style={styles.taskTitle} numberOfLines={1}>
               {title}
             </Text>
+            {customerName ? (
+              <Text style={styles.taskLocation} numberOfLines={1}>{customerName}</Text>
+            ) : null}
+            {siteName ? (
+              <Text style={styles.taskLocation} numberOfLines={1}>{siteName}</Text>
+            ) : null}
           </View>
 
           <View
@@ -444,7 +477,7 @@ function TaskCard({
           hitSlop={8}
           style={styles.chatAction}
           accessibilityRole="button"
-          accessibilityLabel="Open task chat"
+          accessibilityLabel="Open task remark"
         >
           <Ionicons
             name="chatbubbles-outline"
@@ -613,17 +646,32 @@ function createStyles(colors: {
       color: colors.textPrimary,
     },
     createTaskButton: {
-      width: 42,
-      height: 42,
-      borderRadius: 13,
-      backgroundColor: colors.primary,
+      position: "absolute",
+      right: 20,
+      bottom: 16,
+      width: 58,
+      height: 58,
+      borderRadius: 29,
       alignItems: "center",
       justifyContent: "center",
+      backgroundColor: colors.primary,
+      elevation: 6,
+      shadowColor: "#000",
+      shadowOffset: { width: 0, height: 4 },
+      shadowOpacity: 0.18,
+      shadowRadius: 8,
+    },
+    createTaskButtonPressed: {
+      opacity: 0.78,
+      transform: [{ scale: 0.96 }],
     },
     content: {
       paddingHorizontal: 16,
       paddingTop: 12,
       paddingBottom: 30,
+    },
+    contentWithCreateButton: {
+      paddingBottom: 92,
     },
     searchContainer: {
       minHeight: 48,
@@ -697,9 +745,11 @@ function createStyles(colors: {
       minWidth: 15,
       height: 15,
       paddingHorizontal: 2,
-      borderRadius: 8,
+      borderRadius: 999,
+      overflow: "hidden",
       alignItems: "center",
       justifyContent: "center",
+      backgroundColor: colors.surfaceSecondary,
     },
     statusCountBadgeSelected: {
       backgroundColor: colors.white,
@@ -855,6 +905,11 @@ function createTaskCardStyles(colors: {
       lineHeight: 19,
       fontWeight: "800",
       color: colors.textPrimary,
+    },
+    taskLocation: {
+      marginTop: 2,
+      fontSize: 12,
+      color: colors.textSecondary,
     },
     taskStatusBadge: {
       maxWidth: 112,

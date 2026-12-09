@@ -1,8 +1,9 @@
 import { Ionicons } from "@expo/vector-icons";
 import * as Location from "expo-location";
+import { ActivityAction, startActivityAsync } from "expo-intent-launcher";
 import { useEffect, useRef, useState } from "react";
 import { onlineManager } from "@tanstack/react-query";
-import { Alert, AppState, Pressable, StyleSheet, View } from "react-native";
+import { Alert, AppState, Linking, Platform, Pressable, StyleSheet, View } from "react-native";
 import { AppText as Text } from "./InterTypography";
 
 import {
@@ -25,10 +26,32 @@ import { useAuth } from "../auth/AuthProvider";
 import NetInfo from "@react-native-community/netinfo";
 
 import LiveClock from "./LiveClock";
-import { useAttendanceToday, usePunchAttendance } from "../hooks/useAttendance";
+import { type AttendanceSelfcare } from "../api/attendance";
+import { useAttendanceSelfcare, useAttendanceToday, usePunchAttendance } from "../hooks/useAttendance";
 import { useTheme } from "../theme/ThemeProvider";
 
-export default function AttendanceHero() {
+function requiresBranch(selfcare: AttendanceSelfcare | undefined, checkType: "CHECK_IN" | "CHECK_OUT") {
+  return (checkType === "CHECK_OUT" ? selfcare?.enableAttCheckOutBranch : selfcare?.enableAttBranchOnly) === true;
+}
+
+function isOutsideAttendanceLocation(message?: string | null) {
+  return message?.trim().toLowerCase().replace(/\.$/, "") === "you are outside your assigned attendance location";
+}
+
+function branchRejectionMessage(checkType: "CHECK_IN" | "CHECK_OUT") {
+  const action = checkType === "CHECK_OUT" ? "check out" : "check in";
+  return `Go inside your reporting branch’s attendance area to ${action}.`;
+}
+
+const INDIA_OFFSET_MS = (5 * 60 + 30) * 60_000;
+
+export default function AttendanceHero({
+  onLoadingChange,
+  captureLocation,
+}: {
+  captureLocation: boolean;
+  onLoadingChange?: (loading: boolean) => void;
+}) {
   const { user, accessToken } = useAuth();
   const { colors } = useTheme();
   const {
@@ -39,6 +62,8 @@ export default function AttendanceHero() {
     isRefetching,
     refetch,
   } = useAttendanceToday();
+  const { data: selfcare, isLoading: isLoadingSelfcare } = useAttendanceSelfcare();
+  const mobileAttendanceEnabled = selfcare?.mobileAttendanceEnabled ?? serverAttendance?.mobileAttendanceEnabled;
   const punchMutation = usePunchAttendance();
   const [isGettingLocation, setIsGettingLocation] = useState(false);
   const punchInProgress = useRef(false);
@@ -49,8 +74,12 @@ export default function AttendanceHero() {
   const [localCheckInEvent, setLocalCheckInEvent] =
     useState<AttendanceQueueEvent | null>(null);
 
-  const [trustedTodayKey, setTrustedTodayKey] = useState<string | null>(null);
-  const attendance = !trustedTodayKey || serverAttendance?.date === trustedTodayKey
+  const [wallClockMs, setWallClockMs] = useState(() => Date.now() + INDIA_OFFSET_MS);
+  const trustedTodayKey = new Date(wallClockMs).toISOString().slice(0, 10);
+  const carryingOvernightSession = serverAttendance?.canCheckOut === true &&
+    serverAttendance.date < trustedTodayKey &&
+    Date.parse(serverAttendance.openSessionExpiresAt ?? "") > wallClockMs;
+  const attendance = (serverAttendance?.date === trustedTodayKey || carryingOvernightSession)
     ? serverAttendance
     : undefined;
 
@@ -129,11 +158,11 @@ export default function AttendanceHero() {
         const snapshot = await getTrustedClockSnapshot();
 
         if (!cancelled) {
-          setTrustedTodayKey(snapshot.indiaWallClock.slice(0, 10));
+          setWallClockMs(snapshot.trustedUtcMs + INDIA_OFFSET_MS);
         }
       } catch {
         if (!cancelled) {
-          setTrustedTodayKey(null);
+          setWallClockMs(Date.now() + INDIA_OFFSET_MS);
         }
       } finally {
         refreshing = false;
@@ -159,7 +188,7 @@ export default function AttendanceHero() {
     };
   }, []);
 
-  const todayKey = trustedTodayKey;
+  const todayKey = Platform.OS === "ios" ? attendance?.date ?? null : trustedTodayKey;
 
   useEffect(() => {
     const employeeId = user?.employee?.id;
@@ -201,18 +230,51 @@ export default function AttendanceHero() {
   const rejectedLocalEventForToday =
     hasLocalEventForToday && latestLocalEvent?.permanentFailure === 1;
 
+  const latestServerPunchTime = Math.max(
+    Date.parse(attendance?.checkIn?.time ?? "") || 0,
+    Date.parse(attendance?.checkOut?.time ?? "") || 0,
+  );
+  const serverHasNewerPunch = latestLocalEvent?.status === "SYNCED" &&
+    latestServerPunchTime > Date.parse(`${latestLocalEvent.punchTime.replace(" ", "T")}Z`);
   const hasAcceptedLocalEventForToday =
-    hasLocalEventForToday && !rejectedLocalEventForToday;
+    hasLocalEventForToday && !rejectedLocalEventForToday && !serverHasNewerPunch;
+  const pendingPunch = hasAcceptedLocalEventForToday && latestLocalEvent &&
+    (latestLocalEvent.status === "PENDING" || latestLocalEvent.status === "SYNCING")
+    ? latestLocalEvent
+    : null;
 
-  const hasOpenLocalCheckIn = Boolean(
-    openLocalCheckInId &&
-    (hasAcceptedLocalEventForToday || latestLocalEvent?.status !== "SYNCED" || !attendance || attendance.isCheckedIn),
+  const hasServerSession = typeof attendance?.canCheckOut === "boolean";
+  const sessionExpiry = Date.parse(attendance?.openSessionExpiresAt ?? "");
+  const sessionStartDay = attendance?.checkIn?.time?.slice(0, 10);
+  const expiredServerSession = attendance?.canCheckOut === true &&
+    Boolean(sessionStartDay && sessionStartDay < trustedTodayKey) &&
+    Number.isFinite(sessionExpiry) && wallClockMs >= sessionExpiry;
+  const serverCanCheckOut = !expiredServerSession &&
+    (attendance?.canCheckOut ?? Boolean(attendance?.isCheckedIn && !attendance.isCheckedOut));
+  const hasOpenLocalCheckIn = Boolean(openLocalCheckInId && !serverHasNewerPunch && (
+    pendingPunch?.checkType === "CHECK_IN" ||
+    (hasServerSession
+      ? serverCanCheckOut && attendance?.openCheckInClientEventId === openLocalCheckInId
+      : hasAcceptedLocalEventForToday && latestLocalEvent?.checkType === "CHECK_IN" &&
+        (!attendance || serverCanCheckOut))
+  ));
+  const awaitingSessionRefresh = !pendingPunch && (
+    expiredServerSession ||
+    Boolean(!attendance && (serverAttendance || (openLocalCheckInId && !hasOpenLocalCheckIn)))
   );
 
-  const isCheckedIn = hasOpenLocalCheckIn || hasAcceptedLocalEventForToday || Boolean(attendance?.isCheckedIn);
-  const isCheckedOut = !hasOpenLocalCheckIn && (hasAcceptedLocalEventForToday
-    ? latestLocalEvent?.checkType === "CHECK_OUT"
-    : Boolean(attendance?.isCheckedOut));
+  useEffect(() => {
+    if (expiredServerSession || (serverAttendance && serverAttendance.date !== trustedTodayKey)) {
+      void refetch({ cancelRefetch: false });
+    }
+  }, [expiredServerSession, refetch, serverAttendance?.date, trustedTodayKey]);
+
+  const isCheckedIn = pendingPunch
+    ? pendingPunch.checkType === "CHECK_IN"
+    : hasOpenLocalCheckIn || serverCanCheckOut;
+  const isCheckedOut = pendingPunch
+    ? pendingPunch.checkType === "CHECK_OUT"
+    : Boolean(attendance?.isCheckedOut && !isCheckedIn);
 
   const checkInTime = formatAttendanceTime(
     (localCheckInEvent?.permanentFailure !== 1
@@ -265,7 +327,16 @@ export default function AttendanceHero() {
 
   const hasLocation = location !== "—";
 
-  const statusText = rejectedLocalEventForToday
+  const checkType = isCheckedIn && !isCheckedOut ? "CHECK_OUT" : "CHECK_IN";
+  const branchRequired = captureLocation && requiresBranch(selfcare, checkType);
+  const branchRejection = rejectedLocalEventForToday && latestLocalEvent &&
+    isOutsideAttendanceLocation(latestLocalEvent.lastError)
+    ? branchRejectionMessage(latestLocalEvent.checkType)
+    : null;
+
+  const statusText = pendingPunch
+    ? requiresBranch(selfcare, pendingPunch.checkType) ? "PENDING BRANCH CHECK" : "PENDING SYNC"
+    : rejectedLocalEventForToday
     ? latestLocalEvent?.checkType === "CHECK_OUT"
       ? "CHECK-OUT REJECTED"
       : "CHECK-IN REJECTED"
@@ -284,10 +355,20 @@ export default function AttendanceHero() {
               : "NOT MARKED";
 
   const isLoadingPunchState =
-    !localAttendanceLoaded ||
+    !localAttendanceLoaded || isLoadingSelfcare ||
     (isLoading && !attendance && !hasAcceptedLocalEventForToday && !hasOpenLocalCheckIn);
-  const buttonLabel = punchMutation.isPending
-    ? "PROCESSING..."
+  useEffect(() => {
+    onLoadingChange?.(isLoadingPunchState);
+  }, [isLoadingPunchState, onLoadingChange]);
+
+  useEffect(() => () => onLoadingChange?.(true), [onLoadingChange]);
+
+  const punchAllowed = !awaitingSessionRefresh && (pendingPunch !== null ||
+    (checkType === "CHECK_IN" ? attendance?.canCheckIn : attendance?.canCheckOut) !== false);
+  const buttonLabel = mobileAttendanceEnabled === false
+    ? "MOBILE ATTENDANCE OFF"
+    : punchMutation.isPending
+      ? "PROCESSING..."
     : isGettingLocation
       ? "SAVING..."
       : isLoadingPunchState
@@ -297,7 +378,7 @@ export default function AttendanceHero() {
           : "CHECK IN";
 
   async function handleAttendancePress() {
-    if (isLoadingPunchState || punchMutation.isPending || punchInProgress.current) {
+    if (!punchAllowed || mobileAttendanceEnabled === false || isLoadingPunchState || punchMutation.isPending || punchInProgress.current) {
       return;
     }
 
@@ -307,12 +388,39 @@ export default function AttendanceHero() {
       return;
     }
 
-    const checkType = isCheckedIn && !isCheckedOut ? "CHECK_OUT" : "CHECK_IN";
     punchInProgress.current = true;
     setIsGettingLocation(true);
 
     try {
-      const referenceEventId = checkType === "CHECK_OUT"
+      if (!captureLocation) {
+        const network = await NetInfo.fetch();
+        if (!accessToken || !network.isConnected || network.isInternetReachable === false) {
+          throw new Error("Connect to the internet to record attendance without location.");
+        }
+        if (checkType === "CHECK_OUT" && hasOpenLocalCheckIn) {
+          await syncPendingAttendanceEvents(employeeId, accessToken);
+        }
+        await punchMutation.mutateAsync({ checkType });
+        return;
+      }
+
+      await ensureAttendanceLocationPermission();
+
+      if (Platform.OS === "ios") {
+        const network = await NetInfo.fetch();
+        if (!network.isConnected || network.isInternetReachable === false) {
+          throw new Error("Connect to the internet to record attendance on iPhone.");
+        }
+        if (!accessToken) {
+          throw new Error("Your session is unavailable. Reconnect and sign in again if prompted.");
+        }
+
+        const coordinates = await getCurrentCoordinates();
+        await punchMutation.mutateAsync({ checkType, ...coordinates });
+        return;
+      }
+
+      const referenceEventId = checkType === "CHECK_OUT" && hasOpenLocalCheckIn
         ? await getOpenPunchInEvent(employeeId)
         : null;
 
@@ -352,7 +460,7 @@ export default function AttendanceHero() {
 
       // The local queue controls the button immediately, even when network refresh is paused.
       setOpenLocalCheckInId(checkType === "CHECK_IN" ? saved.clientEventId : null);
-      setTrustedTodayKey(trustedTime.punchTime.slice(0, 10));
+      setWallClockMs(Date.parse(`${trustedTime.punchTime.replace(" ", "T")}Z`));
       try {
         setLatestLocalEvent(await getLatestAttendanceEvent(employeeId));
       } catch {
@@ -361,12 +469,12 @@ export default function AttendanceHero() {
 
       if (accessToken && onlineManager.isOnline()) {
         void syncPendingAttendanceEvents(employeeId, accessToken)
-          .then(async () => {
+          .then(async (syncedCount) => {
             const latest = await getLatestAttendanceEvent(employeeId);
             setLatestLocalEvent((current) =>
               current?.clientEventId === saved.clientEventId ? latest : current,
             );
-            void refetch();
+            if (syncedCount > 0) void refetch({ cancelRefetch: false });
           })
           .catch((syncError) => {
             console.warn("[HRMS_ATTENDANCE] Punch remains queued:", syncError);
@@ -374,14 +482,37 @@ export default function AttendanceHero() {
       } else {
         Alert.alert(
           checkType === "CHECK_IN" ? "Check-in saved locally" : "Checkout saved locally",
-          "Your punch is saved on this device and will sync when a connection is available.",
+          branchRequired
+            ? "Your punch is saved on this device. The server will verify your branch location when you reconnect."
+            : "Your punch is saved on this device and will sync when a connection is available.",
         );
       }
     } catch (error) {
-      Alert.alert(
-        "Attendance",
-        error instanceof Error ? error.message : "Unable to update attendance.",
-      );
+      if (error instanceof AttendanceLocationError && Platform.OS !== "web") {
+        const deviceLocation = error.action === "device";
+        const requestPermission = error.action === "permission";
+        Alert.alert(deviceLocation ? "Location is off" : "Location permission required", error.message, [
+          { text: "Cancel", style: "cancel" },
+          {
+            text: requestPermission ? "Allow location" : deviceLocation && Platform.OS === "android" ? "Turn on location" : "Open settings",
+            onPress: () => {
+              const open = requestPermission
+                ? Location.requestForegroundPermissionsAsync()
+                : deviceLocation && Platform.OS === "android"
+                  ? startActivityAsync(ActivityAction.LOCATION_SOURCE_SETTINGS)
+                  : Linking.openSettings();
+              void open.catch(() => Alert.alert("Attendance", "Unable to open location controls."));
+            },
+          },
+        ]);
+      } else {
+        Alert.alert(
+          "Attendance",
+          error instanceof Error && isOutsideAttendanceLocation(error.message)
+            ? branchRejectionMessage(checkType)
+            : error instanceof Error ? error.message : "Unable to update attendance.",
+        );
+      }
     } finally {
       punchInProgress.current = false;
       setIsGettingLocation(false);
@@ -401,7 +532,8 @@ export default function AttendanceHero() {
       ? error.message
       : "We couldn't load today's attendance. Please try again.";
 
-  const buttonDisabled = isLoadingPunchState || punchMutation.isPending || isGettingLocation;
+  const buttonDisabled =
+    !punchAllowed || mobileAttendanceEnabled === false || isLoadingPunchState || punchMutation.isPending || isGettingLocation;
 
   return (
     <View style={styles.card}>
@@ -519,7 +651,7 @@ export default function AttendanceHero() {
         </View>
 
         <View style={styles.locationSlot}>
-          {hasLocation && (
+          {captureLocation && hasLocation && (
             <View style={styles.location}>
               <View style={styles.locationIcon}>
                 <Ionicons name="checkmark" size={16} color={colors.success} />
@@ -534,6 +666,16 @@ export default function AttendanceHero() {
           )}
         </View>
       </View>
+
+      {awaitingSessionRefresh ? (
+        <Text style={styles.branchHint}>Refresh attendance to confirm whether your previous shift is still open.</Text>
+      ) : branchRejection ? (
+        <Text accessibilityRole="alert" style={styles.errorMessage}>{branchRejection}</Text>
+      ) : branchRequired && !isLoadingPunchState && mobileAttendanceEnabled !== false && !pendingPunch ? (
+        <Text style={styles.branchHint}>
+          {checkType === "CHECK_OUT" ? "Check out" : "Check in"} inside your reporting branch.
+        </Text>
+      ) : null}
 
       <Pressable
         onPress={() => void handleAttendancePress()}
@@ -556,30 +698,50 @@ export default function AttendanceHero() {
   );
 }
 
+class AttendanceLocationError extends Error {
+  constructor(message: string, readonly action: "device" | "app" | "permission") {
+    super(message);
+  }
+}
+
+async function ensureAttendanceLocationPermission() {
+  let permission = await Location.getForegroundPermissionsAsync();
+
+  if (permission.status !== "granted" && (permission.status === "undetermined" || Platform.OS === "web") && permission.canAskAgain) {
+    permission = await Location.requestForegroundPermissionsAsync();
+  }
+
+  if (permission.status !== "granted") {
+    throw new AttendanceLocationError(
+      "Allow location access while using the app, then tap your attendance button again.",
+      permission.canAskAgain ? "permission" : "app",
+    );
+  }
+}
+
 async function getCurrentCoordinates(): Promise<{
   latitude: number;
   longitude: number;
   accuracy?: number;
   address?: string;
 }> {
-  let permission = await Location.getForegroundPermissionsAsync();
-
-  if (permission.status !== "granted") {
-    permission = await Location.requestForegroundPermissionsAsync();
+  await ensureAttendanceLocationPermission();
+  let servicesEnabled = await Location.hasServicesEnabledAsync();
+  if (!servicesEnabled && Platform.OS === "android") {
+    try {
+      await Location.enableNetworkProviderAsync();
+    } catch {
+      // The user can dismiss the system prompt, or the device may not support it.
+    }
+    servicesEnabled = await Location.hasServicesEnabledAsync();
   }
 
-  if (permission.status !== "granted") {
-    throw new Error(
-      permission.canAskAgain
-        ? "Location permission is required to record attendance. Allow location access and try again."
-        : "Location permission is blocked. Enable location access for this app in your device settings, then try again.",
-    );
-  }
-
-  const servicesEnabled = await Location.hasServicesEnabledAsync();
   if (!servicesEnabled) {
-    throw new Error(
-      "Turn on your device's Location/GPS service and try again.",
+    throw new AttendanceLocationError(
+      Platform.OS === "ios"
+        ? "In Settings, go to Privacy & Security → Location Services and turn it on. Then try your attendance punch again."
+        : "Enable Location in your device settings, then tap your attendance button again.",
+      "device",
     );
   }
 
@@ -720,6 +882,7 @@ function createStyles(colors: {
       gap: 8,
     },
     statusDetails: {
+      top: 9,
       flexDirection: "row",
       alignItems: "center",
       gap: 8,
@@ -739,6 +902,7 @@ function createStyles(colors: {
       borderWidth: 1,
       borderColor: colors.border,
     },
+    branchHint: { color: colors.textSecondary, fontSize: 12, lineHeight: 18, textAlign: "center" },
     errorContent: { flex: 1 },
     errorMessage: {
       fontSize: 12,

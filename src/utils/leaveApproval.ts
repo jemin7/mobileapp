@@ -239,7 +239,7 @@ export function toggleLeaveDay(
   if (balanceKey) {
     const assigned = days.filter((day) => day.status === type).length;
 
-    if (assigned >= balance[balanceKey].remaining) {
+    if (assigned + 1 > balance[balanceKey].remaining) {
       return { days, exceeded: true };
     }
   }
@@ -256,6 +256,49 @@ export function toggleLeaveDay(
     ),
     exceeded: false,
   };
+}
+
+export function clearLeaveRange(days: LeaveDayStatus[], from: string, to: string) {
+  return days.map((day): LeaveDayStatus =>
+    day.date >= from && day.date <= to
+      ? { date: day.date, status: "" }
+      : day,
+  );
+}
+
+export function applyLeaveRange(
+  days: LeaveDayStatus[],
+  from: string,
+  to: string,
+  type: Exclude<LeaveApprovalType, "">,
+  balance: LeaveApprovalBalance,
+  dayType?: LeaveDayStatus["dayType"],
+) {
+  const clearedDays = clearLeaveRange(days, from, to);
+  const balanceKey = BALANCE_KEYS[type];
+  const assignedOutside = clearedDays.filter((day) => day.status === type).length;
+  const slots = balanceKey
+    ? Math.max(0, Math.floor(balance[balanceKey].remaining - assignedOutside))
+    : Infinity;
+  let assigned = 0;
+  let skipped = 0;
+
+  const nextDays = clearedDays.map((day): LeaveDayStatus => {
+    if (day.date < from || day.date > to) return day;
+    if (assigned >= slots) {
+      skipped++;
+      return day;
+    }
+
+    assigned++;
+    return {
+      date: day.date,
+      status: type,
+      dayType: type === "ShortLeave" ? dayType : undefined,
+    };
+  });
+
+  return { days: nextDays, assigned, skipped };
 }
 
 export type LeaveApprovalPayload = {
@@ -282,7 +325,8 @@ export function buildLeaveApprovalPayload(
   });
 
   const mainLeaveType =
-    Object.entries(counts).sort((a, b) => b[1] - a[1])[0]?.[0] || "LoP";
+    Object.entries(counts).sort((a, b) => b[1] - a[1])[0]?.[0] ??
+    (assigned.some((day) => day.status === "ShortLeave") ? "ShortLeave" : "LoP");
 
   return {
     status: unassignedCount > 0 ? "Partially Approved" : "Approved",

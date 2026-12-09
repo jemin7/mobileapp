@@ -8,6 +8,7 @@ import { useTheme } from "../../theme/ThemeProvider";
 type AttendanceHistoryItemProps = {
   date: string;
   status?: string;
+  statusLabel?: string;
   checkIn: string;
   checkOut: string;
   breakIn?: string | null;
@@ -21,7 +22,8 @@ type AttendanceHistoryItemProps = {
 
 export default function AttendanceHistoryItem({
   date,
-  status = "PRESENT",
+  status = "RECORDED",
+  statusLabel = status,
   checkIn,
   checkOut,
   breakIn = null,
@@ -71,7 +73,7 @@ export default function AttendanceHistoryItem({
                 },
               ]}
             >
-              {status}
+              {statusLabel}
             </Text>
           </View>
         </View>
@@ -86,7 +88,7 @@ export default function AttendanceHistoryItem({
       {/* Basic times */}
       <View style={styles.times}>
         <View style={styles.timeBlock}>
-          <Text style={styles.label}>MARK IN</Text>
+          <Text style={styles.label}>CHECKED IN</Text>
 
           <Text style={styles.value}>{checkIn}</Text>
         </View>
@@ -96,7 +98,7 @@ export default function AttendanceHistoryItem({
         </View>
 
         <View style={styles.timeBlock}>
-          <Text style={styles.label}>MARK OUT</Text>
+          <Text style={styles.label}>CHECKED OUT</Text>
 
           <Text style={[styles.value, checkOut === "--:--" && styles.empty]}>{checkOut}</Text>
         </View>

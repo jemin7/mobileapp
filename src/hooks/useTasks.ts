@@ -1,14 +1,30 @@
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useInfiniteQuery, useMutation, useQuery, useQueryClient, type InfiniteData } from "@tanstack/react-query";
 import {
   createTask,
   getTasks,
+  getSiteVisitTaskTags,
   getTaskCustomers,
   getTaskCustomerSites,
   type CreateTaskPayload,
+  type TaskListResponse,
   type TaskCustomerOption,
   type TaskCustomerSiteOption,
 } from "../api/tasks";
 import { useAuth } from "../auth/AuthProvider";
+import { useAttendanceSelfcare } from "./useAttendance";
+import { useScreenActive } from "./useScreenActive";
+import { useCompanySubscription, useRequestPlanCheck } from "./useCompanySubscription";
+import { isSiteVisitTaskType } from "../api/tasks";
+
+export function useTaskCreationPermissions(hasReportees: boolean) {
+  const { data: selfcare, isLoading } = useAttendanceSelfcare();
+  const canCreateInternal = hasReportees && !isLoading && selfcare?.allowCreateTaskOnMobile !== false;
+  const { hasModule } = useCompanySubscription();
+  const canCreateSiteVisit = hasModule("SITE_VISIT_TASK") && hasReportees && !isLoading &&
+    (selfcare?.allowCreateSiteVisitTask ?? selfcare?.allowCreateTaskOnMobile) !== false;
+
+  return { canCreate: canCreateInternal || canCreateSiteVisit, canCreateInternal, canCreateSiteVisit, isLoading };
+}
 
 type UseTasksOptions = {
   search?: string;
@@ -16,10 +32,14 @@ type UseTasksOptions = {
   page?: number;
   limit?: number;
   assignedToMe?: boolean;
+  enabled?: boolean;
 };
 
 export function useTasks(options: UseTasksOptions = {}) {
   const { user, accessToken } = useAuth();
+  const isScreenActive = useScreenActive();
+  const { hasModule } = useCompanySubscription();
+  const showSiteVisits = hasModule("SITE_VISIT_TASK");
 
   const search = options.search?.trim() ?? "";
   const status = options.status?.trim() ?? "";
@@ -27,7 +47,7 @@ export function useTasks(options: UseTasksOptions = {}) {
   const limit = options.limit ?? 50;
   const assignedToMe = options.assignedToMe ?? true;
 
-  return useQuery({
+  const query = useInfiniteQuery<TaskListResponse, Error, InfiniteData<TaskListResponse>, readonly unknown[], number>({
     queryKey: [
       "tasks",
       "list",
@@ -39,7 +59,10 @@ export function useTasks(options: UseTasksOptions = {}) {
       limit,
       assignedToMe,
     ],
-    queryFn: () => {
+    initialPageParam: page,
+    getNextPageParam: (lastPage, _pages, lastPageParam) =>
+      lastPageParam < lastPage.totalPages ? lastPageParam + 1 : undefined,
+    queryFn: ({ pageParam, signal }) => {
       if (!user || !accessToken) {
         throw new Error("Please sign in to load your tasks.");
       }
@@ -49,32 +72,51 @@ export function useTasks(options: UseTasksOptions = {}) {
           user,
           search,
           status: status || undefined,
-          page,
+          page: pageParam,
           limit,
           assignedToMe,
         },
         accessToken,
+        signal,
       );
     },
 
-    enabled: Boolean(user && accessToken),
+    enabled: Boolean(options.enabled !== false && isScreenActive && user && accessToken),
 
     staleTime: 30 * 1000,
 
     retry: 1,
   });
+
+  const pages = query.data?.pages ?? [];
+  const firstPage = pages[0];
+  const items = [...new Map(pages.flatMap((page) => page.items.map((item) => [String(item.id), item] as const))).values()]
+    .filter((item) => showSiteVisits || !isSiteVisitTaskType(item.taskType));
+  return {
+    ...query,
+    data: options.enabled !== false && firstPage ? {
+      ...firstPage,
+      items,
+      total: showSiteVisits ? firstPage.total : items.length,
+      statusCounts: showSiteVisits ? firstPage.statusCounts : undefined,
+    } : undefined,
+  };
 }
 
 export function useCreateTask() {
+  const checkSiteVisit = useRequestPlanCheck("SITE_VISIT_TASK");
+  const checkTask = useRequestPlanCheck("TASK");
   const { user, accessToken } = useAuth();
   const queryClient = useQueryClient();
 
   return useMutation({
-    mutationFn: (data: CreateTaskPayload) => {
+    mutationFn: async (data: CreateTaskPayload) => {
       if (!user || !accessToken) {
         throw new Error("Please sign in to create tasks.");
       }
 
+      if (isSiteVisitTaskType(data.taskType)) await checkSiteVisit();
+      else await checkTask();
       return createTask(data, user, accessToken);
     },
     onSuccess: async () => {
@@ -82,6 +124,20 @@ export function useCreateTask() {
         queryKey: ["tasks", "list"],
       });
     },
+  });
+}
+
+export function useSiteVisitTaskTags(enabled: boolean) {
+  const { user, accessToken } = useAuth();
+
+  return useQuery({
+    queryKey: ["site-visit-task-tags", user?.id, user?.employee?.id, user?.companyID],
+    enabled: Boolean(enabled && user && accessToken),
+    queryFn: ({ signal }) => {
+      if (!user || !accessToken) throw new Error("Please sign in.");
+      return getSiteVisitTaskTags(user, accessToken, signal);
+    },
+    staleTime: 60 * 1000,
   });
 }
 

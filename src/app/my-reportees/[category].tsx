@@ -1,5 +1,3 @@
-
-
 import { Ionicons } from "@expo/vector-icons";
 import { useLocalSearchParams, useRouter } from "expo-router";
 import { useState } from "react";
@@ -12,12 +10,17 @@ import {
   View,
 } from "react-native";
 import LoadingSkeleton from "../../components/LoadingSkeleton";
+import { ReporteeRegularisationModal } from "../../components/ReporteeRegularisationModal";
 import { SafeAreaView } from "react-native-safe-area-context";
 
 import { AppText as Text } from "../../components/InterTypography";
 import type { ReporteeDashboardEmployee } from "../../api/reporteesDashboard";
-import { useManagerDirectReporteesDashboard } from "../../hooks/useManagerDirectReporteesDashboard";
+import { usePagedTeamMembers } from "../../hooks/usePagedTeamMembers";
+import { toReporteeDashboardEmployee } from "../../api/reporteesDashboard";
+import CursorListFooter from "../../components/CursorListFooter";
 import { useTheme } from "../../theme/ThemeProvider";
+import { useCompanySubscription } from "../../hooks/useCompanySubscription";
+import { getAttendanceStatusColors } from "../../utils/attendanceStatusColors";
 
 type Colors = ReturnType<typeof useTheme>["colors"];
 
@@ -115,6 +118,8 @@ export default function ReporteeCategoryScreen() {
   const router = useRouter();
   const params = useLocalSearchParams<{ category?: string | string[] }>();
   const { colors } = useTheme();
+  const { allowsRoute } = useCompanySubscription();
+  const canRegularise = allowsRoute("regularisation");
   const styles = createStyles(colors);
 
   const rawCategory = Array.isArray(params.category)
@@ -126,22 +131,14 @@ export default function ReporteeCategoryScreen() {
   const category: ReporteeCategory = isReporteeCategory(categoryValue)
     ? categoryValue
     : "total";
-  const query = useManagerDirectReporteesDashboard();
   const [searchQuery, setSearchQuery] = useState("");
-
-  const search = searchQuery.trim().toLowerCase();
-
-  const employees = (query.data?.employees ?? []).filter((employee) => {
-    if (!matchesCategory(employee, category)) return false;
-    if (category !== "total" || !search) return true;
-
-    return [
-      `${employee.employeeFirstName} ${employee.employeeLastName}`,
-      String(employee.id),
-      employee.departmentName ?? "",
-      employee.designationName ?? "",
-    ].some((value) => value.toLowerCase().includes(search));
-  });
+  const query = usePagedTeamMembers("reportees", category === "total" ? searchQuery : "");
+  const [selectedEmployee, setSelectedEmployee] = useState<ReporteeDashboardEmployee | null>(null);
+  const [openMenuId, setOpenMenuId] = useState<number | null>(null);
+  const codes = new Map(query.data?.map((member) => [member.id, member.employeeID]));
+  const now = new Date();
+  const attendanceDate = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
+  const employees = (query.data ?? []).map(toReporteeDashboardEmployee).filter((employee) => matchesCategory(employee, category));
 
   const handleBack = () => {
     if (router.canGoBack()) {
@@ -156,10 +153,12 @@ export default function ReporteeCategoryScreen() {
       <ScrollView
         contentContainerStyle={styles.content}
         showsVerticalScrollIndicator={false}
+        onScroll={query.onListScroll}
+        scrollEventThrottle={32}
         refreshControl={
           <RefreshControl
             refreshing={query.isRefetching}
-            onRefresh={() => void query.refetch()}
+            onRefresh={() => void query.refreshFirstPage()}
             tintColor={colors.primary}
             colors={[colors.primary]}
           />
@@ -244,29 +243,10 @@ export default function ReporteeCategoryScreen() {
               </View>
             ) : (
               <View style={styles.employeeList}>
-                {employees.map((employee) => (
-                  <Pressable
-                    key={employee.id}
-                    onPress={() =>
-                      router.push({
-                        pathname: "/my-team/employee/[id]",
-                        params: {
-                          id: String(employee.id),
-                          status: employee.isLateArrival
-                            ? "Late Arrival"
-                            : employee.statusType === "LEAVE"
-                              ? "On Leave"
-                              : employee.statusDisplay,
-                        },
-                      })
-                    }
-                    style={({ pressed }) => [
-                      styles.employeeCard,
-                      pressed && styles.pressed,
-                    ]}
-                    accessibilityRole="button"
-                    accessibilityLabel={`View ${getEmployeeName(employee)} details`}
-                  >
+                {employees.map((employee) => {
+                  const { color, backgroundColor } = getAttendanceStatusColors(colors, employee.isLateArrival ? "Late Arrival" : employee.statusDisplay, employee.statusType);
+                  return (
+                  <View key={employee.id} style={[styles.employeeCard, openMenuId === employee.id && styles.activeCard]}>
                     <View style={styles.avatar}>
                       <Ionicons
                         name="person-outline"
@@ -294,26 +274,54 @@ export default function ReporteeCategoryScreen() {
                       ) : null}
                     </View>
 
-                    <View style={styles.statusBadge}>
-                      <Text style={styles.statusText} numberOfLines={2}>
+                    <View style={[styles.statusBadge, { backgroundColor }]}>
+                      <Text style={[styles.statusText, { color }]} numberOfLines={2}>
                         {employee.isLateArrival
                           ? "Late Arrival"
                           : employee.statusDisplay}
                       </Text>
                     </View>
 
-                    <Ionicons
-                      name="chevron-forward"
-                      size={18}
-                      color={colors.textMuted}
-                    />
-                  </Pressable>
-                ))}
+                    {canRegularise && category === "total" && attendanceDate ? (
+                      <Pressable
+                        style={styles.employeeMenu}
+                        accessibilityRole="button"
+                        accessibilityLabel={`Actions for ${getEmployeeName(employee)}`}
+                        accessibilityState={{ expanded: openMenuId === employee.id }}
+                        onPress={() => setOpenMenuId((current) => current === employee.id ? null : employee.id)}
+                      >
+                        <Ionicons name="ellipsis-vertical" size={20} color={colors.textSecondary} />
+                      </Pressable>
+                    ) : null}
+                    {canRegularise && category === "total" && openMenuId === employee.id ? (
+                      <Pressable
+                        style={styles.regularisationMenu}
+                        accessibilityRole="button"
+                        onPress={() => {
+                          setOpenMenuId(null);
+                          setSelectedEmployee(employee);
+                        }}
+                      >
+                        <Ionicons name="calendar-outline" size={18} color={colors.primary} />
+                        <Text style={styles.regularisationLabel}>Regularisation</Text>
+                      </Pressable>
+                    ) : null}
+                  </View>
+                  );
+                })}
               </View>
             )}
           </>
         )}
+        <CursorListFooter hasMore={query.hasNextPage} loading={query.isFetchingNextPage} failed={query.isFetchNextPageError} onLoadMore={query.loadMore} />
       </ScrollView>
+      {canRegularise && category === "total" && selectedEmployee && attendanceDate ? (
+        <ReporteeRegularisationModal
+          employee={{ id: selectedEmployee.id, name: getEmployeeName(selectedEmployee), code: codes.get(selectedEmployee.id) }}
+          date={attendanceDate}
+          onClose={() => setSelectedEmployee(null)}
+        />
+      ) : null}
     </SafeAreaView>
   );
 }
@@ -423,6 +431,31 @@ function createStyles(colors: Colors) {
       marginTop: 2,
       fontSize: 10,
       color: colors.textMuted,
+    },
+    activeCard: { zIndex: 2 },
+    regularisationMenu: {
+      position: "absolute",
+      right: 57,
+      top: "50%",
+      transform: [{ translateY: -24 }],
+      minHeight: 48,
+      flexDirection: "row",
+      alignItems: "center",
+      gap: 8,
+      paddingHorizontal: 12,
+      paddingVertical: 8,
+      borderRadius: 12,
+      borderWidth: 1,
+      borderColor: colors.border,
+      backgroundColor: colors.surface,
+      elevation: 8,
+    },
+    regularisationLabel: { color: colors.textPrimary, fontWeight: "700", fontSize: 13 },
+    employeeMenu: {
+      width: 44,
+      minHeight: 48,
+      alignItems: "center",
+      justifyContent: "center",
     },
     statusBadge: {
       maxWidth: 95,

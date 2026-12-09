@@ -3,7 +3,8 @@ import { useState } from "react";
 import {
   ActivityIndicator,
   Pressable,
-  ScrollView,
+  RefreshControl,
+  FlatList,
   StyleSheet,
   View,
 } from "react-native";
@@ -21,23 +22,60 @@ import { useTheme } from "../../theme/ThemeProvider";
 export default function AttendanceScreen() {
   const { colors } = useTheme();
   const styles = createStyles(colors);
-  const [selectedDate, setSelectedDate] = useState<string | null>(null);
+  const [fromDate, setFromDate] = useState<string | null>(null);
+  const [toDate, setToDate] = useState<string | null>(null);
+  const hasDateFilter = Boolean(fromDate || toDate);
 
   const {
     data: history = [],
     isLoading,
     isError,
-    isFetching,
+    isRefetching,
     refetch,
-  } = useAttendanceHistory(selectedDate);
+    hasNextPage, isFetching, isFetchingNextPage, isFetchNextPageError, fetchNextPage,
+  } = useAttendanceHistory(fromDate, toDate);
+  const loadMore = () => {
+    if (hasNextPage && !isFetching) void fetchNextPage({ cancelRefetch: false });
+  };
 
   return (
     <SafeAreaView style={styles.safeArea} edges={["top", "left", "right"]}>
-      <ScrollView
+      <FlatList
         showsVerticalScrollIndicator={false}
         contentContainerStyle={styles.content}
         keyboardShouldPersistTaps="handled"
-      >
+        data={history}
+        keyExtractor={(item) => String(item.id)}
+        onEndReached={isFetchNextPageError ? undefined : loadMore}
+        onEndReachedThreshold={0.4}
+        ItemSeparatorComponent={() => <View style={{ height: 10 }} />}
+        renderItem={({ item }) => (
+                <AttendanceHistoryItem
+                  date={formatHistoryDate(item.date)}
+                  status={item.status}
+                  statusLabel={item.statusLabel}
+                  checkIn={item.checkIn ?? "--:--"}
+                  checkOut={item.checkOut ?? "--:--"}
+                  breakIn={item.breakIn}
+                  breakOut={item.breakOut}
+                  workHours={item.workHours}
+                  breakTime={item.breakTime}
+                  checkInLocation={item.checkInLocation}
+                  checkOutLocation={item.checkOutLocation}
+                />
+        )}
+        refreshControl={
+          <RefreshControl
+            refreshing={isRefetching && !isLoading}
+            onRefresh={() => {
+              void refetch();
+            }}
+            tintColor={colors.primary}
+            colors={[colors.primary]}
+          />
+        }
+        ListHeaderComponent={
+          <>
         <View style={styles.header}>
           <View style={styles.headerIcon}>
             <Ionicons name="time-outline" size={23} color={colors.primary} />
@@ -52,27 +90,50 @@ export default function AttendanceScreen() {
             <View style={styles.sectionHeadingText}>
               <Text style={styles.sectionTitle}>Attendance history</Text>
             </View>
-            {isFetching && !isLoading ? (
-              <ActivityIndicator size="small" color={colors.primary} />
-            ) : null}
           </View>
 
-          <Text style={styles.searchLabel}>Search by date</Text>
-          <AttendanceDateSelector
-            selectedDate={selectedDate}
-            onDateChange={setSelectedDate}
-          />
-
-          <Text style={styles.helperText}>
-            {selectedDate
-              ? "Showing attendance for the selected date."
-              : "Choose a date to view its attendance details."}
-          </Text>
-
-          <View style={styles.historyList}>
-            {isLoading ? (
+          <View style={styles.dateRange}>
+            <View style={styles.dateField}>
+              <Text style={styles.searchLabel}>From date</Text>
+              <AttendanceDateSelector
+                label="From date"
+                selectedDate={fromDate}
+                maximumDateKey={toDate}
+                onDateChange={setFromDate}
+              />
+            </View>
+            <View style={styles.dateField}>
+              <Text style={styles.searchLabel}>To date</Text>
+              <AttendanceDateSelector
+                label="To date"
+                selectedDate={toDate}
+                minimumDateKey={fromDate}
+                onDateChange={setToDate}
+              />
+            </View>
+          </View>
+          {hasDateFilter ? (
+            <Pressable
+              onPress={() => {
+                setFromDate(null);
+                setToDate(null);
+              }}
+              style={({ pressed }) => [
+                styles.clearDateButton,
+                pressed && styles.pressed,
+              ]}
+              accessibilityRole="button"
+            >
+              <Text style={styles.clearDateButtonText}>Clear date filter</Text>
+            </Pressable>
+          ) : null}
+          </View>
+          </>
+        }
+        ListEmptyComponent={
+            isLoading ? (
               <LoadingSkeleton label="Loading attendance history" variant="cards" />
-            ) : isError ? (
+            ) : isError && history.length === 0 && !isFetchNextPageError ? (
               <View style={styles.stateCard}>
                 <View style={styles.stateIconError}>
                   <Ionicons
@@ -104,7 +165,7 @@ export default function AttendanceScreen() {
                   <Text style={styles.retryButtonText}>Try again</Text>
                 </Pressable>
               </View>
-            ) : history.length === 0 ? (
+            ) : (
               <View style={styles.stateCard}>
                 <View style={styles.stateIcon}>
                   <Ionicons
@@ -114,50 +175,31 @@ export default function AttendanceScreen() {
                   />
                 </View>
                 <Text style={styles.stateTitle}>
-                  {selectedDate
-                    ? "No attendance for this date"
+                  {hasNextPage
+                    ? "No attendance in the dates loaded so far"
+                    : hasDateFilter
+                    ? "No attendance in this date range"
                     : "No attendance records yet"}
                 </Text>
                 <Text style={styles.stateMessage}>
-                  {selectedDate
-                    ? "Try another date to find an attendance record."
+                  {hasDateFilter
+                    ? "Try a different date range."
                     : "Your recent attendance history will appear here when available."}
                 </Text>
-                {selectedDate ? (
-                  <Pressable
-                    onPress={() => setSelectedDate(null)}
-                    style={({ pressed }) => [
-                      styles.clearDateButton,
-                      pressed && styles.pressed,
-                    ]}
-                    accessibilityRole="button"
-                  >
-                    <Text style={styles.clearDateButtonText}>
-                      Clear date filter
-                    </Text>
-                  </Pressable>
-                ) : null}
               </View>
-            ) : (
-              history.map((item) => (
-                <AttendanceHistoryItem
-                  key={item.id}
-                  date={formatHistoryDate(item.date)}
-                  status={item.status}
-                  checkIn={item.checkIn ?? "--:--"}
-                  checkOut={item.checkOut ?? "--:--"}
-                  breakIn={item.breakIn}
-                  breakOut={item.breakOut}
-                  workHours={item.workHours}
-                  breakTime={item.breakTime}
-                  checkInLocation={item.checkInLocation}
-                  checkOutLocation={item.checkOutLocation}
-                />
-              ))
-            )}
-          </View>
-        </View>
-      </ScrollView>
+
+          )
+        }
+        ListFooterComponent={isFetchingNextPage ? (
+              <ActivityIndicator color={colors.primary} accessibilityLabel="Loading older attendance" />
+            ) : hasNextPage ? (
+              <Pressable onPress={loadMore} disabled={isFetching} style={styles.retryButton} accessibilityRole="button">
+                <Text style={styles.retryButtonText}>
+                  {isFetchNextPageError ? "Retry loading older attendance" : "Load older attendance"}
+                </Text>
+              </Pressable>
+            ) : undefined}
+      />
     </SafeAreaView>
   );
 }
@@ -258,11 +300,12 @@ function createStyles(colors: {
       fontWeight: "700",
       color: colors.textSecondary,
     },
-    helperText: {
-      marginTop: 8,
-      fontSize: 12,
-      lineHeight: 17,
-      color: colors.textMuted,
+    dateRange: {
+      flexDirection: "row",
+      gap: 12,
+    },
+    dateField: {
+      flex: 1,
     },
     historyList: {
       marginTop: 16,
@@ -270,6 +313,7 @@ function createStyles(colors: {
     },
     stateCard: {
       minHeight: 208,
+      marginTop: 24,
       alignItems: "center",
       justifyContent: "center",
       paddingHorizontal: 24,
@@ -329,7 +373,8 @@ function createStyles(colors: {
       color: colors.white,
     },
     clearDateButton: {
-      marginTop: 16,
+      alignSelf: "flex-end",
+      marginTop: 8,
       paddingHorizontal: 14,
       paddingVertical: 9,
       borderRadius: 12,

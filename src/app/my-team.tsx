@@ -61,13 +61,6 @@ export default function MyTeamScreen() {
     }
   };
 
-  const openTeamCategory = (category: string) => {
-    router.push({
-      pathname: "/my-team/[category]",
-      params: { category },
-    });
-  };
-
   return (
     <SafeAreaView style={styles.container} edges={["top", "left", "right"]}>
       <ScrollView
@@ -151,11 +144,8 @@ export default function MyTeamScreen() {
                 return (
                   <Pressable
                     key={option.id}
-                    onPress={() => openTeamCategory(option.id)}
-                    style={({ pressed }) => [
-                      styles.optionCard,
-                      pressed && styles.pressed,
-                    ]}
+                    onPress={() => router.push({ pathname: "/my-team/[category]", params: { category: option.id } })}
+                    style={({ pressed }) => [styles.optionCard, pressed && styles.pressed]}
                     accessibilityRole="button"
                     accessibilityLabel={`${option.title}: ${count}`}
                   >

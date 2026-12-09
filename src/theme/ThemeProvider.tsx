@@ -10,6 +10,7 @@ type ThemeColors = {
   background: string;
   surface: string;
   surfaceSecondary: string;
+  dialogSurface: string;
 
   textPrimary: string;
   textSecondary: string;
@@ -37,6 +38,7 @@ const LIGHT_COLORS: ThemeColors = {
   background: "#F7F8FA",
   surface: "#FFFFFF",
   surfaceSecondary: "#F3F4F6",
+  dialogSurface: "#F2F4F7",
 
   textPrimary: "#171717",
   textSecondary: "#6B7280",
@@ -64,6 +66,7 @@ const DARK_COLORS: ThemeColors = {
   background: "#0F1115",
   surface: "#171A21",
   surfaceSecondary: "#20242C",
+  dialogSurface: "#24272E",
 
   textPrimary: "#F9FAFB",
   textSecondary: "#A7AFBF",

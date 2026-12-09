@@ -10,7 +10,7 @@ import {
   View,
 } from "react-native";
 import LoadingSkeleton from "../components/LoadingSkeleton";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
   getEmployeePhotoUri,
   uploadEmployeeProfilePhoto,
@@ -51,27 +51,18 @@ function getEmail(profile: any, user: any): string {
 export default function ProfileScreen() {
   const router = useRouter();
   const { colors, theme, setTheme } = useTheme();
-  const { user, accessToken, signOut } = useAuth();
-
-  const normalizedRole = String(user?.role ?? "").toUpperCase();
-
-  const canAccessDiagnostics =
-    [
-      "SUPERADMIN",
-      "SERVICE_PROVIDER",
-      "COMPANY_ADMIN",
-      "MULTI_COMPANY_ADMIN",
-      "ADMIN",
-      "BRANCH_ADMIN",
-    ].includes(normalizedRole) ||
-    (normalizedRole === "EMPLOYEE" &&
-      user?.type === "employee" &&
-      user?.isCompanyOwner === true);
+  const { user, accessToken } = useAuth();
 
   const { profile, isLoading, error, refetch } = useEmployeeProfile();
+  const photoUri = getEmployeePhotoUri(profile?.employeePhotoUrl);
 
   const [isUploadingPhoto, setIsUploadingPhoto] = useState(false);
+  const [photoError, setPhotoError] = useState(false);
   const styles = createStyles(colors);
+
+  useEffect(() => {
+    setPhotoError(false);
+  }, [photoUri]);
 
   const handleBack = () => {
     if (router.canGoBack()) {
@@ -83,17 +74,6 @@ export default function ProfileScreen() {
 
   const handleChangeProfilePhoto = async () => {
     try {
-      const permission =
-        await ImagePicker.requestMediaLibraryPermissionsAsync();
-
-      if (!permission.granted) {
-        Alert.alert(
-          "Permission required",
-          "Please allow photo library access to choose a profile picture.",
-        );
-        return;
-      }
-
       const result = await ImagePicker.launchImageLibraryAsync({
         mediaTypes: ["images"],
         allowsEditing: true,
@@ -139,7 +119,7 @@ export default function ProfileScreen() {
     }
   };
 
-  if (isLoading) {
+  if (isLoading && !profile && !user) {
     return (
       <SafeAreaView style={styles.safeArea}>
         <ScrollView contentContainerStyle={styles.content}>
@@ -159,7 +139,6 @@ export default function ProfileScreen() {
     .slice(0, 2)
     .toUpperCase();
 
-  const photoUri = getEmployeePhotoUri(profile?.employeePhotoUrl);
   return (
     <SafeAreaView style={styles.safeArea} edges={["top", "left", "right"]}>
       <ScrollView
@@ -216,11 +195,12 @@ export default function ProfileScreen() {
             accessibilityRole="button"
             accessibilityLabel="Change profile photo"
           >
-            {photoUri ? (
+            {photoUri && !photoError ? (
               <Image
                 source={{ uri: photoUri }}
                 style={styles.avatar}
                 resizeMode="cover"
+                onError={() => setPhotoError(true)}
               />
             ) : (
               <View style={styles.avatar}>
@@ -284,51 +264,6 @@ export default function ProfileScreen() {
             colors={colors}
           />
         </View>
-
-        {__DEV__ || canAccessDiagnostics ? (
-          <Pressable
-            onPress={() => router.push("/diagnostics")}
-            accessibilityRole="button"
-            accessibilityLabel="Open background tracking diagnostics"
-            style={({ pressed }) => [
-              styles.diagnosticsButton,
-              pressed && styles.pressed,
-            ]}
-          >
-            <Ionicons name="pulse-outline" size={21} color={colors.primary} />
-            <Text style={styles.diagnosticsButtonText}>Diagnostics</Text>
-          </Pressable>
-        ) : null}
-        <Pressable
-          onPress={() => signOut()}
-          accessibilityRole="button"
-          accessibilityLabel="Log out"
-          style={({ pressed }) => [
-            styles.logoutButton,
-            pressed && styles.pressed,
-          ]}
-        >
-          <Ionicons name="log-out-outline" size={21} color="#FFFFFF" />
-          <Text style={styles.logoutText}>Logout</Text>
-        </Pressable>
-
-        <Pressable
-          onPress={() =>
-            Alert.alert(
-              "Delete Account",
-              "Account deletion requests will be available soon.",
-            )
-          }
-          accessibilityRole="button"
-          accessibilityLabel="Delete account"
-          style={({ pressed }) => [
-            styles.deleteAccountButton,
-            pressed && styles.pressed,
-          ]}
-        >
-          <Ionicons name="trash-outline" size={21} color={colors.danger} />
-          <Text style={styles.deleteAccountText}>Delete Account</Text>
-        </Pressable>
       </ScrollView>
     </SafeAreaView>
   );
@@ -574,61 +509,6 @@ function createStyles(colors: {
 
     themeTextSelected: {
       color: colors.primary,
-    },
-
-    diagnosticsButton: {
-      minHeight: 52,
-      flexDirection: "row",
-      alignItems: "center",
-      justifyContent: "center",
-      gap: 8,
-      marginTop: 28,
-      borderRadius: 16,
-      backgroundColor: colors.surface,
-      borderWidth: 1,
-      borderColor: colors.border,
-    },
-
-    diagnosticsButtonText: {
-      fontSize: 15,
-      fontWeight: "800",
-      color: colors.textPrimary,
-    },
-    logoutButton: {
-      minHeight: 52,
-      flexDirection: "row",
-      alignItems: "center",
-      justifyContent: "center",
-      gap: 8,
-      marginTop: 28,
-      borderRadius: 16,
-      backgroundColor: "#DC2626",
-      borderWidth: 1,
-      borderColor: "#DC2626",
-    },
-
-    logoutText: {
-      fontSize: 15,
-      fontWeight: "800",
-      color: "#FFFFFF",
-    },
-    deleteAccountButton: {
-      minHeight: 52,
-      flexDirection: "row",
-      alignItems: "center",
-      justifyContent: "center",
-      gap: 8,
-      marginTop: 12,
-      borderRadius: 16,
-      backgroundColor: "transparent",
-      borderWidth: 1,
-      borderColor: colors.danger,
-    },
-
-    deleteAccountText: {
-      fontSize: 15,
-      fontWeight: "800",
-      color: colors.danger,
     },
   });
 }

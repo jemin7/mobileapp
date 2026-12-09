@@ -1,5 +1,4 @@
 import { Platform } from "react-native";
-import { File, UploadType } from "expo-file-system";
 import * as FileSystem from "expo-file-system/legacy";
 export const MOBILE_API_URL = (process.env.EXPO_PUBLIC_API_MOBILE_URL ?? "").replace(/\/+$/, "");
 export const BACKEND_API_URL = (process.env.EXPO_PUBLIC_API_BACKEND_URL ?? "").replace(/\/+$/, "");
@@ -210,61 +209,47 @@ export async function apiUploadFile<T>(
   const fieldName = options.fieldName ?? "file";
 
   const sendUpload = async (authToken: string) => {
+    const headers = {
+      Accept: "application/json",
+      Authorization: `Bearer ${authToken}`,
+    };
+
+    let status: number;
+    let body: string;
+
     if (Platform.OS === "web") {
       const fileResponse = await fetch(fileUri);
-
       if (!fileResponse.ok) {
         throw new Error("Unable to read the selected file.");
       }
 
-      const blob = await fileResponse.blob();
       const formData = new FormData();
-
-      formData.append(fieldName, blob, fileName);
-
-      const response = await fetch(url, {
-        method: "POST",
-        headers: {
-          Accept: "application/json",
-          Authorization: `Bearer ${authToken}`,
-        },
-        body: formData,
+      formData.append(fieldName, await fileResponse.blob(), fileName);
+      const response = await fetch(url, { method: "POST", headers, body: formData });
+      status = response.status;
+      body = await response.text();
+    } else {
+      const response = await FileSystem.uploadAsync(url, fileUri, {
+        httpMethod: "POST",
+        uploadType: FileSystem.FileSystemUploadType.MULTIPART,
+        fieldName,
+        mimeType: options.mimeType,
+        headers,
       });
-
-      const contentType = response.headers.get("content-type") ?? "";
-      const data: unknown = contentType.includes("application/json")
-        ? await response.json()
-        : await response.text();
-
-      return { status: response.status, data };
+      status = response.status;
+      body = response.body;
     }
 
-    const file = new File(fileUri);
-
-    if (!file.exists) {
-      throw new Error("Selected file is unavailable. Please select it again.");
+    let data: unknown = body || null;
+    if (body) {
+      try {
+        data = JSON.parse(body);
+      } catch {
+        data = body;
+      }
     }
 
-    const uploadResult = await file.upload(url, {
-      httpMethod: "POST",
-      uploadType: UploadType.MULTIPART,
-      fieldName,
-      mimeType: options.mimeType || file.type || "application/octet-stream",
-      headers: {
-        Accept: "application/json",
-        Authorization: `Bearer ${authToken}`,
-      },
-    });
-
-    let data: unknown = null;
-
-    try {
-      data = uploadResult.body ? JSON.parse(uploadResult.body) : null;
-    } catch {
-      data = uploadResult.body || null;
-    }
-
-    return { status: uploadResult.status, data };
+    return { status, data };
   };
 
   let result = await sendUpload(currentToken);

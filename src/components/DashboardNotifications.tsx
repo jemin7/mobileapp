@@ -2,9 +2,8 @@
 import { Ionicons } from "@expo/vector-icons";
 import { useState } from "react";
 import {
-  ActivityIndicator,
-  FlatList,
   Pressable,
+  ScrollView,
   StyleSheet,
   View,
 } from "react-native";
@@ -12,23 +11,36 @@ import LoadingSkeleton from "./LoadingSkeleton";
 import { useRouter } from "expo-router";
 
 import { AppText as Text } from "./InterTypography";
-import { useNotificationTimeline, type NotificationTimelineItem } from "../hooks/useNotifications";
+import { useNotificationTimeline } from "../hooks/useNotifications";
 import { useTheme } from "../theme/ThemeProvider";
+import { useAuth } from "../auth/AuthProvider";
 import type { EmployeeNotification } from "../api/notifications";
+
+const VISIBLE_NOTIFICATION_COUNT = 3;
+const NOTIFICATION_ROW_MIN_HEIGHT = 70;
 
 export default function DashboardNotifications({
   includeTeamNotifications = false,
+  active = true,
+  showSkeleton = false,
 }: {
   includeTeamNotifications?: boolean;
+  active?: boolean;
+  showSkeleton?: boolean;
 }) {
   const router = useRouter();
+  const { accessToken } = useAuth();
   const { colors } = useTheme();
   const styles = createStyles(colors);
 
-  const [visibleCount, setVisibleCount] = useState(3);
-  const { notifications: latestNotifications, isLoading, isError, hasPartialError, refetch } =
-    useNotificationTimeline("personal", includeTeamNotifications);
-  const visibleNotifications = latestNotifications.slice(0, visibleCount);
+  const { notifications: latestNotifications, isLoading, isPaused, isError, hasPartialError, refetch } =
+    useNotificationTimeline("personal", includeTeamNotifications, active);
+  const canScroll = latestNotifications.length > VISIBLE_NOTIFICATION_COUNT;
+  const [previewHeight, setPreviewHeight] = useState(
+    VISIBLE_NOTIFICATION_COUNT * NOTIFICATION_ROW_MIN_HEIGHT,
+  );
+  const needsConnection = isPaused || (!accessToken && latestNotifications.length === 0);
+  const isShowingSkeleton = isLoading || (!active && latestNotifications.length === 0);
 
   const openNotifications = () => {
     if (includeTeamNotifications) {
@@ -38,107 +50,14 @@ export default function DashboardNotifications({
     }
   };
 
-  const openNotification = (notification: NotificationTimelineItem) => {
-    const scope = notification.sourceScope;
-    const href = notification.href?.trim();
-    const messageId =
-      typeof notification.id === "string"
-        ? /^memo-(\d+)$/i.exec(notification.id)?.[1]
-        : undefined;
+  if (showSkeleton) {
+    return (
+      <View style={styles.container}>
+        <LoadingSkeleton label="Loading notifications" count={3} />
+      </View>
+    );
+  }
 
-    const normalizedHref = href?.toLowerCase() ?? "";
-
-    // Keep chat and memo notifications opening the chat page.
-    if (
-      scope !== "personal" &&
-      (/\/chat(?:\/|[?#]|$)/.test(normalizedHref) ||
-        /[?&]tab=messaging(?:&|$)/.test(normalizedHref) ||
-        /employee[-_]?memo/.test(normalizedHref))
-    ) {
-      router.push({
-        pathname: "/(tabs)/chat",
-        ...(messageId ? { params: { messageId } } : {}),
-      });
-      return;
-    }
-
-    // Keep holiday notifications opening the holidays page.
-    if (
-      scope !== "personal" &&
-      (/holiday|calendar/.test(normalizedHref) ||
-        notification.kind === "holiday")
-    ) {
-      router.push("/holidays");
-      return;
-    }
-
-    // Reportee leave approval notifications open Approvals.
-    if (
-      scope === "reportees" &&
-      notification.kind === "leave" &&
-      /approval pending|needs your approval/i.test(
-        `${notification.title} ${notification.body}`,
-      )
-    ) {
-      router.push("/approvals");
-      return;
-    }
-
-    // Other team/reportee notifications open the employee profile.
-    if (scope !== "personal" && notification.subjectEmployeeId) {
-      router.push({
-        pathname: "/my-team/employee/[id]",
-        params: { id: String(notification.subjectEmployeeId) },
-      });
-      return;
-    }
-
-    // Personal notifications continue using normal navigation.
-    const target = href ? getHrefTarget(href, messageId) : null;
-
-    if (target) {
-      navigateToTarget(router, target);
-      return;
-    }
-
-    const notificationText =
-      `${notification.title} ${notification.body}`.toLowerCase();
-
-    if (
-      /\battendance\b|\bcheck[\s_-]?(in|out)\b|\bpunch\b/.test(notificationText)
-    ) {
-      router.push("/(tabs)/attendance");
-      return;
-    }
-
-    if (/\btask\b/.test(notificationText)) {
-      router.push("/tasks");
-      return;
-    }
-
-    switch (notification.kind) {
-      case "leave":
-        router.push("/(tabs)/leave");
-        break;
-      case "reimbursement":
-        router.push("/(tabs)/reimbursement");
-        break;
-      case "payslip":
-        router.push("/(tabs)/payout");
-        break;
-      case "holiday":
-        router.push("/holidays");
-        break;
-      case "birthday":
-        router.push("/(tabs)");
-        break;
-      case "memo":
-      case "general":
-      default:
-        router.push("/notifications");
-        break;
-    }
-  };
   return (
     <View style={styles.container}>
       <View style={styles.heading}>
@@ -158,31 +77,28 @@ export default function DashboardNotifications({
           <Ionicons name="arrow-forward" size={15} color={colors.primary} />
         </Pressable>
       </View>
-      {hasPartialError && (
+      {!isShowingSkeleton && hasPartialError && (
         <Pressable onPress={() => void refetch()} accessibilityRole="button">
           <Text style={styles.stateText}>Some notifications couldn&apos;t load. Tap to retry.</Text>
         </Pressable>
       )}
-      {isLoading ? (
-        !includeTeamNotifications ? (
-          <LoadingSkeleton label="Loading notifications" count={2} />
-        ) : (
-          <View style={styles.stateCard}>
-            <ActivityIndicator color={colors.primary} />
-            <Text style={styles.stateText}>Loading notifications...</Text>
-          </View>
-        )
-      ) : isError ? (
+      {isShowingSkeleton ? (
+        <LoadingSkeleton label="Loading notifications" count={3} />
+      ) : isError || needsConnection ? (
         <View style={styles.stateCard}>
           <Ionicons
             name="cloud-offline-outline"
             size={24}
             color={colors.textSecondary}
           />
-          <Text style={styles.stateText}>Unable to load notifications.</Text>
-          <Pressable onPress={() => void refetch()}>
-            <Text style={styles.viewAllText}>Try again</Text>
-          </Pressable>
+          <Text style={styles.stateText}>
+            {needsConnection ? "Connect to the internet to load notifications." : "Unable to load notifications."}
+          </Text>
+          {!needsConnection && (
+            <Pressable onPress={() => void refetch()}>
+              <Text style={styles.viewAllText}>Try again</Text>
+            </Pressable>
+          )}
         </View>
       ) : latestNotifications.length === 0 ? (
         <View style={styles.stateCard}>
@@ -194,71 +110,60 @@ export default function DashboardNotifications({
           <Text style={styles.stateText}>No notifications yet.</Text>
         </View>
       ) : (
-        <FlatList
-          style={styles.panel}
-          data={visibleNotifications}
-          keyExtractor={(notification) =>
-            JSON.stringify([
-              notification.kind,
-              notification.id,
-              notification.at,
-              notification.subjectEmployeeId ?? null,
-            ])
-          }
-          initialNumToRender={3}
-          maxToRenderPerBatch={3}
-          windowSize={3}
-          onEndReached={() =>
-            setVisibleCount((count) =>
-              count < latestNotifications.length ? count + 3 : count,
-            )
-          }
-          onEndReachedThreshold={0.4}
-          showsVerticalScrollIndicator={false}
-          renderItem={({ item: notification, index }) => (
-            <Pressable
-              onPress={() => openNotification(notification)}
-              style={({ pressed }) => [
-                styles.notificationRow,
-                index !== latestNotifications.length - 1 && styles.rowDivider,
-                pressed && styles.pressed,
-              ]}
-              accessibilityRole="button"
-              accessibilityLabel={`Open notification: ${notification.title}`}
-            >
+        <View style={styles.panel}>
+          <ScrollView
+            style={[styles.scrollArea, canScroll && { maxHeight: previewHeight }]}
+            nestedScrollEnabled
+            scrollEnabled={canScroll}
+            showsVerticalScrollIndicator={canScroll}
+          >
+            {latestNotifications.map((notification, index) => (
               <View
+                key={JSON.stringify([notification.kind, notification.id, notification.at, notification.subjectEmployeeId ?? null])}
+                onLayout={
+                  index === VISIBLE_NOTIFICATION_COUNT - 1
+                    ? ({ nativeEvent: { layout } }) => setPreviewHeight(layout.y + layout.height)
+                    : undefined
+                }
                 style={[
-                  styles.notificationIcon,
-                  {
-                    backgroundColor: getNotificationVisual(notification, colors)
-                      .backgroundColor,
-                  },
+                  styles.notificationRow,
+                  index !== latestNotifications.length - 1 && styles.rowDivider,
                 ]}
               >
-                <Ionicons
-                  name={getNotificationIcon(notification)}
-                  size={19}
-                  color={getNotificationVisual(notification, colors).color}
-                />
-              </View>
-              <View style={styles.notificationContent}>
-                <View style={styles.notificationTopRow}>
-                  <Text style={styles.notificationTitle} numberOfLines={1}>
-                    {notification.title}
-                  </Text>
-                  <Text style={styles.notificationTime}>
-                    {formatNotificationTime(notification.at)}
+                <View
+                  style={[
+                    styles.notificationIcon,
+                    {
+                      backgroundColor: getNotificationVisual(notification, colors)
+                        .backgroundColor,
+                    },
+                  ]}
+                >
+                  <Ionicons
+                    name={getNotificationIcon(notification)}
+                    size={19}
+                    color={getNotificationVisual(notification, colors).color}
+                  />
+                </View>
+                <View style={styles.notificationContent}>
+                  <View style={styles.notificationTopRow}>
+                    <Text style={styles.notificationTitle} numberOfLines={1}>
+                      {notification.title}
+                    </Text>
+                    <Text style={styles.notificationTime}>
+                      {formatNotificationTime(notification.at)}
+                    </Text>
+                  </View>
+                  <Text style={styles.notificationBody} numberOfLines={1}>
+                    {notification.subjectEmployeeName
+                      ? `${notification.subjectEmployeeName} · ${notification.body}`
+                      : notification.body}
                   </Text>
                 </View>
-                <Text style={styles.notificationBody} numberOfLines={1}>
-                  {notification.subjectEmployeeName
-                    ? `${notification.subjectEmployeeName} · ${notification.body}`
-                    : notification.body}
-                </Text>
               </View>
-            </Pressable>
-          )}
-        />
+            ))}
+          </ScrollView>
+        </View>
       )}
     </View>
   );
@@ -380,131 +285,12 @@ function formatNotificationTime(value: string) {
   });
 }
 
-type NotificationTarget =
-  | {
-      route:
-        | "/(tabs)/attendance"
-        | "/holidays"
-        | "/tasks"
-        | "/(tabs)/leave"
-        | "/(tabs)/reimbursement"
-        | "/(tabs)/payout"
-        | "/(tabs)";
-    }
-  | { route: "/(tabs)/chat"; messageId?: string }
-  | { route: "/leave-details" | "/reimbursement-details"; id: string };
-
-function getHrefTarget(
-  href: string,
-  messageId?: string,
-): NotificationTarget | null {
-  const lower = safeDecode(href).toLowerCase();
-  const id = extractRelatedId(href);
-
-  if (
-    /\/chat(?:\/|[?#]|$)/.test(lower) ||
-    /[?&]tab=messaging(?:&|$)/.test(lower) ||
-    /employee[-_]?memo/.test(lower)
-  ) {
-    return {
-      route: "/(tabs)/chat",
-      ...(messageId ? { messageId } : {}),
-    };
-  }
-
-  if (/holiday|calendar/.test(lower)) return { route: "/holidays" };
-
-  if (/attendance|check[-_ ]?(in|out)|punch/.test(lower)) {
-    return { route: "/(tabs)/attendance" };
-  }
-
-  if (/task|mytasks|my-tasks/.test(lower)) {
-    return { route: "/tasks" };
-  }
-
-  if (/leave/.test(lower)) {
-    return id ? { route: "/leave-details", id } : { route: "/(tabs)/leave" };
-  }
-
-  if (/reimburse|expense/.test(lower)) {
-    return id
-      ? { route: "/reimbursement-details", id }
-      : { route: "/(tabs)/reimbursement" };
-  }
-
-  if (/payslip|salary|payout|payroll/.test(lower)) {
-    return { route: "/(tabs)/payout" };
-  }
-
-  return null;
-}
-
-function extractRelatedId(href: string): string | null {
-  try {
-    const parsed = new URL(href, "https://mobile.local");
-
-    for (const key of [
-      "id",
-      "leaveId",
-      "leaveApplicationId",
-      "reimbursementId",
-      "requestId",
-    ]) {
-      const value = parsed.searchParams.get(key);
-      if (value && /^[a-zA-Z0-9_-]+$/.test(value)) return value;
-    }
-  } catch {
-    // Try path parsing below.
-  }
-
-  try {
-    const parsed = new URL(href, "https://mobile.local");
-    const segments = parsed.pathname.split("/").filter(Boolean);
-    const numericId = [...segments]
-      .reverse()
-      .find((segment) => /^\d+$/.test(segment));
-
-    if (numericId) return numericId;
-  } catch {
-    // No related identifier in this URL.
-  }
-
-  return null;
-}
-
-function safeDecode(value: string) {
-  try {
-    return decodeURIComponent(value);
-  } catch {
-    return value;
-  }
-}
-
-function navigateToTarget(
-  router: ReturnType<typeof useRouter>,
-  target: NotificationTarget,
-) {
-  if ("messageId" in target && target.messageId) {
-    router.push({
-      pathname: target.route,
-      params: { messageId: target.messageId },
-    });
-  } else if ("id" in target) {
-    router.push({
-      pathname: target.route,
-      params: { id: target.id },
-    });
-  } else {
-    router.push(target.route);
-  }
-}
-
 function createStyles(colors: ReturnType<typeof useTheme>["colors"]) {
   return StyleSheet.create({
     container: {
       flex: 1,
       minHeight: 0,
-      marginTop: 5,
+      marginTop: 10,
       paddingHorizontal: 20,
     },
     notificationTopRow: {
@@ -547,8 +333,6 @@ function createStyles(colors: ReturnType<typeof useTheme>["colors"]) {
       backgroundColor: colors.primaryLight,
     },
     panel: {
-      flex: 1,
-      minHeight: 0,
       backgroundColor: colors.surface,
       borderRadius: 17,
       borderWidth: 1,
@@ -556,8 +340,11 @@ function createStyles(colors: ReturnType<typeof useTheme>["colors"]) {
       overflow: "hidden",
        marginHorizontal: -15,
     },
+    scrollArea: {
+      flexGrow: 0,
+    },
     notificationRow: {
-      minHeight: 70,
+      minHeight: NOTIFICATION_ROW_MIN_HEIGHT,
       flexDirection: "row",
       alignItems: "center",
       paddingHorizontal: 10,
