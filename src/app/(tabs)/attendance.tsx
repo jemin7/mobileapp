@@ -1,4 +1,5 @@
 import { Ionicons } from "@expo/vector-icons";
+import { useSegments } from "expo-router";
 import { useState } from "react";
 import {
   ActivityIndicator,
@@ -6,12 +7,13 @@ import {
   RefreshControl,
   FlatList,
   StyleSheet,
+  useWindowDimensions,
   View,
 } from "react-native";
 import LoadingSkeleton from "../../components/LoadingSkeleton";
 
 import { AppText as Text } from "../../components/InterTypography";
-import { SafeAreaView } from "react-native-safe-area-context";
+import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
 
 import AttendanceDateSelector from "../../components/attendance/AttendanceDateSelector";
 import AttendanceHistoryItem from "../../components/attendance/AttendanceHistoryItem";
@@ -21,7 +23,23 @@ import { useTheme } from "../../theme/ThemeProvider";
 
 export default function AttendanceScreen() {
   const { colors } = useTheme();
-  const styles = createStyles(colors);
+  const { width, height, fontScale } = useWindowDimensions();
+  const insets = useSafeAreaInsets();
+  const segments = useSegments();
+  const inTabs = segments[0] === "(tabs)";
+  const compactWidth = width < 360;
+  const compactHeight = height < 700 || (height < 780 && fontScale > 1.15);
+  const stackDateRange = width < 320 || fontScale > 1.45;
+  const emptyTopOffset = compactHeight
+    ? 28
+    : Math.min(56, Math.max(36, Math.round(height * 0.05)));
+  const styles = createStyles(colors, {
+    compactWidth,
+    compactHeight,
+    stackDateRange,
+    emptyTopOffset,
+    bottomInset: inTabs ? 0 : insets.bottom,
+  });
   const [fromDate, setFromDate] = useState<string | null>(null);
   const [toDate, setToDate] = useState<string | null>(null);
   const hasDateFilter = Boolean(fromDate || toDate);
@@ -131,14 +149,17 @@ export default function AttendanceScreen() {
           </>
         }
         ListEmptyComponent={
-            isLoading ? (
+          isLoading ? (
+            <View style={styles.loadingState}>
               <LoadingSkeleton label="Loading attendance history" variant="cards" />
-            ) : isError && history.length === 0 && !isFetchNextPageError ? (
+            </View>
+          ) : isError && history.length === 0 && !isFetchNextPageError ? (
+            <View style={styles.emptyStateWrapper}>
               <View style={styles.stateCard}>
                 <View style={styles.stateIconError}>
                   <Ionicons
                     name="cloud-offline-outline"
-                    size={27}
+                    size={compactHeight ? 24 : 27}
                     color={colors.danger}
                   />
                 </View>
@@ -165,12 +186,14 @@ export default function AttendanceScreen() {
                   <Text style={styles.retryButtonText}>Try again</Text>
                 </Pressable>
               </View>
-            ) : (
+            </View>
+          ) : (
+            <View style={styles.emptyStateWrapper}>
               <View style={styles.stateCard}>
                 <View style={styles.stateIcon}>
                   <Ionicons
                     name="calendar-clear-outline"
-                    size={27}
+                    size={compactHeight ? 24 : 27}
                     color={colors.textSecondary}
                   />
                 </View>
@@ -187,7 +210,7 @@ export default function AttendanceScreen() {
                     : "Your recent attendance history will appear here when available."}
                 </Text>
               </View>
-
+            </View>
           )
         }
         ListFooterComponent={isFetchingNextPage ? (
@@ -219,32 +242,50 @@ function formatHistoryDate(dateString: string) {
   });
 }
 
-function createStyles(colors: {
-  background: string;
-  surface: string;
-  surfaceSecondary: string;
-  textPrimary: string;
-  textSecondary: string;
-  textMuted: string;
-  border: string;
-  primary: string;
-  danger: string;
-  white: string;
-}) {
+function createStyles(
+  colors: {
+    background: string;
+    surface: string;
+    surfaceSecondary: string;
+    textPrimary: string;
+    textSecondary: string;
+    textMuted: string;
+    border: string;
+    primary: string;
+    danger: string;
+    white: string;
+  },
+  layout: {
+    compactWidth: boolean;
+    compactHeight: boolean;
+    stackDateRange: boolean;
+    emptyTopOffset: number;
+    bottomInset: number;
+  },
+) {
+  const {
+    compactWidth,
+    compactHeight,
+    stackDateRange,
+    emptyTopOffset,
+    bottomInset,
+  } = layout;
+
   return StyleSheet.create({
     safeArea: {
       flex: 1,
       backgroundColor: colors.background,
     },
     content: {
-      paddingHorizontal: 20,
-      paddingTop: 12,
-      paddingBottom: 20,
+      flexGrow: 1,
+      paddingHorizontal: compactWidth ? 16 : 20,
+      paddingTop: compactHeight ? 8 : 12,
+      paddingBottom: (compactHeight ? 16 : 20) + bottomInset,
     },
     header: {
       flexDirection: "row",
       alignItems: "center",
-      marginBottom: 22,
+      marginBottom: compactHeight ? 16 : 22,
       gap: 12,
     },
     backButton: {
@@ -258,8 +299,8 @@ function createStyles(colors: {
       borderColor: colors.border,
     },
     headerIcon: {
-      width: 48,
-      height: 48,
+      width: compactHeight ? 44 : 48,
+      height: compactHeight ? 44 : 48,
       borderRadius: 16,
       alignItems: "center",
       justifyContent: "center",
@@ -269,27 +310,30 @@ function createStyles(colors: {
     },
     headerText: {
       flex: 1,
+      minWidth: 0,
     },
     title: {
       fontSize: 20,
-      lineHeight: 35,
+      lineHeight: 28,
       fontWeight: "800",
       color: colors.textPrimary,
     },
     historySection: {
-      marginTop: -10,
+      marginTop: compactHeight ? -4 : -8,
+      marginBottom: 8,
     },
     sectionHeader: {
       flexDirection: "row",
       alignItems: "center",
       justifyContent: "space-between",
-      marginBottom: 18,
+      marginBottom: compactHeight ? 12 : 16,
     },
     sectionHeadingText: {
       flex: 1,
+      minWidth: 0,
     },
     sectionTitle: {
-      fontSize: 20,
+      fontSize: compactWidth ? 18 : 20,
       lineHeight: 26,
       fontWeight: "800",
       color: colors.textPrimary,
@@ -301,48 +345,59 @@ function createStyles(colors: {
       color: colors.textSecondary,
     },
     dateRange: {
-      flexDirection: "row",
-      gap: 12,
+      flexDirection: stackDateRange ? "column" : "row",
+      gap: compactWidth ? 8 : 12,
     },
     dateField: {
-      flex: 1,
+      flex: stackDateRange ? undefined : 1,
+      minWidth: 0,
     },
     historyList: {
       marginTop: 16,
       gap: 12,
     },
+    loadingState: {
+      marginTop: 16,
+    },
+    emptyStateWrapper: {
+      width: "100%",
+      alignItems: "center",
+      paddingTop: emptyTopOffset,
+      paddingBottom: compactHeight ? 8 : 16,
+    },
     stateCard: {
-      minHeight: 208,
-      marginTop: 24,
+      width: "100%",
+      maxWidth: 460,
+      minHeight: compactHeight ? 172 : 204,
       alignItems: "center",
       justifyContent: "center",
-      paddingHorizontal: 24,
-      paddingVertical: 26,
+      paddingHorizontal: compactWidth ? 18 : 24,
+      paddingVertical: compactHeight ? 20 : 26,
       borderRadius: 20,
       backgroundColor: colors.surface,
       borderWidth: 1,
       borderColor: colors.border,
     },
     stateIcon: {
-      width: 58,
-      height: 58,
-      borderRadius: 18,
+      width: compactHeight ? 50 : 58,
+      height: compactHeight ? 50 : 58,
+      borderRadius: compactHeight ? 16 : 18,
       alignItems: "center",
       justifyContent: "center",
-      marginBottom: 14,
+      marginBottom: compactHeight ? 12 : 14,
       backgroundColor: colors.surfaceSecondary,
     },
     stateIconError: {
-      width: 58,
-      height: 58,
-      borderRadius: 18,
+      width: compactHeight ? 50 : 58,
+      height: compactHeight ? 50 : 58,
+      borderRadius: compactHeight ? 16 : 18,
       alignItems: "center",
       justifyContent: "center",
-      marginBottom: 14,
+      marginBottom: compactHeight ? 12 : 14,
       backgroundColor: colors.surfaceSecondary,
     },
     stateTitle: {
-      fontSize: 16,
+      fontSize: compactWidth ? 15 : 16,
       lineHeight: 22,
       fontWeight: "800",
       textAlign: "center",

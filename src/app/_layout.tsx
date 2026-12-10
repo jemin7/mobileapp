@@ -13,6 +13,7 @@ import { useEffect, useRef } from "react";
 
 import { hasEmployeeMobileAccess, isCompanyAdmin, isMobileAdminAccount } from "../api/auth";
 import { AuthProvider, useAuth } from "../auth/AuthProvider";
+import { UserPolicyGate } from "../auth/UserPolicyGate";
 import { useEmployeeModuleAccess, useManagerScope } from "../hooks/useManagerScope";
 import { useCompanySubscription } from "../hooks/useCompanySubscription";
 import { PERSISTED_QUERY_CACHE_MAX_AGE_MS } from "../queryCachePersister";
@@ -222,6 +223,7 @@ function AppLayout() {
           <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
           <Stack.Screen name="profile" options={{ headerShown: false }} />
           <Stack.Screen name="privacy-and-user-policy" options={{ headerShown: false }} />
+          <Stack.Screen name="user-policy/[moduleName]" options={{ headerShown: false }} />
           <Stack.Screen name="terms-of-use" options={{ headerShown: false }} />
           <Stack.Screen name="help-and-support" options={{ headerShown: false }} />
           <Stack.Screen name="request-account-data-deletion" options={{ headerShown: false }} />
@@ -390,7 +392,9 @@ export default function RootLayout() {
         <ThemeProvider>
           <AuthProvider>
             <StartupChecks />
-            <AppLayout />
+            <UserPolicyGate>
+              <AppLayout />
+            </UserPolicyGate>
           </AuthProvider>
         </ThemeProvider>
       </SafeAreaProvider>

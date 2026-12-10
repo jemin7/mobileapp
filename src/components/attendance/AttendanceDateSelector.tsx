@@ -49,7 +49,14 @@ export default function AttendanceDateSelector({
         accessibilityLabel={`${label}, ${displayText}`}
         style={({ pressed }) => [styles.container, pressed && styles.pressed]}
       >
-        <Text style={[styles.text, selectedDate && styles.selectedText]}>{displayText}</Text>
+        <Text
+          style={[styles.text, selectedDate && styles.selectedText]}
+          numberOfLines={1}
+          adjustsFontSizeToFit
+          minimumFontScale={0.82}
+        >
+          {displayText}
+        </Text>
 
         <Ionicons name="calendar-outline" size={21} color={colors.primary} />
       </Pressable>
@@ -152,9 +159,12 @@ function createStyles(colors: {
       flexDirection: "row",
       alignItems: "center",
       justifyContent: "space-between",
+      gap: 8,
     },
 
     text: {
+      flex: 1,
+      minWidth: 0,
       fontSize: 15,
       fontWeight: "600",
       color: colors.textMuted,

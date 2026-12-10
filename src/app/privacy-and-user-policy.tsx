@@ -1,59 +1,36 @@
 import { Ionicons } from "@expo/vector-icons";
 import { Stack, useRouter, type Href } from "expo-router";
 import { StatusBar } from "expo-status-bar";
-import { Pressable, ScrollView, StyleSheet, View } from "react-native";
+import {
+  ActivityIndicator,
+  Pressable,
+  RefreshControl,
+  ScrollView,
+  StyleSheet,
+  View,
+} from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 
-import { isCompanyAdmin, isMobileAdminAccount } from "../api/auth";
-import { useAuth } from "../auth/AuthProvider";
+import { formatEffectiveDate } from "../api/userPolicies";
 import { AppText as Text } from "../components/InterTypography";
-import { useCompanySubscription } from "../hooks/useCompanySubscription";
+import { getResponseStatusDisplay } from "../components/UserPolicyList";
+import { useEmployeeUserPolicies } from "../hooks/useEmployeeUserPolicies";
 import { useTheme } from "../theme/ThemeProvider";
-
-type PolicyOption = {
-  label: string;
-  description: string;
-  icon: keyof typeof Ionicons.glyphMap;
-  href: "/privacy-and-data-policy" | "/terms-of-use" | "/help-and-support";
-};
-
-const POLICY_OPTIONS: PolicyOption[] = [
-  {
-    label: "Privacy and Data Policy",
-    description: "Review mobile privacy and data policy",
-    icon: "shield-checkmark-outline",
-    href: "/privacy-and-data-policy",
-  },
-  {
-    label: "Terms of Use",
-    description: "Review terms and conditions",
-    icon: "document-text-outline",
-    href: "/terms-of-use",
-  },
-  {
-    label: "Help & Support",
-    description: "Get account and app assistance",
-    icon: "help-circle-outline",
-    href: "/help-and-support",
-  },
-];
 
 export default function PrivacyAndUserPolicyScreen() {
   const router = useRouter();
   const { colors, theme } = useTheme();
-  const { user } = useAuth();
-  const { allowsRoute } = useCompanySubscription();
   const styles = createStyles(colors);
 
-  const canViewPrivacyPolicy =
-    isCompanyAdmin(user) ||
-    isMobileAdminAccount(user) ||
-    allowsRoute("/privacy-and-data-policy");
-
-  const visibleOptions = POLICY_OPTIONS.filter(
-    (option) =>
-      option.href !== "/privacy-and-data-policy" || canViewPrivacyPolicy,
-  );
+  const {
+    identity,
+    accessToken,
+    policies,
+    isInitialLoading,
+    isRefetching,
+    errorMessage,
+    refetch,
+  } = useEmployeeUserPolicies({ refetchOnMount: "always" });
 
   const handleBack = () => {
     if (router.canGoBack()) {
@@ -100,49 +77,135 @@ export default function PrivacyAndUserPolicyScreen() {
         </View>
       </View>
 
-      <ScrollView
-        style={styles.scroll}
-        contentContainerStyle={styles.content}
-        showsVerticalScrollIndicator={false}
-      >
-        <View style={styles.card}>
-          {visibleOptions.map((option, index) => (
-            <Pressable
-              key={option.href}
-              onPress={() => router.push(option.href as Href)}
-              style={({ pressed }) => [
-                styles.optionRow,
-                index < visibleOptions.length - 1 && styles.optionRowBorder,
-                pressed && styles.pressed,
-              ]}
-              accessibilityRole="button"
-              accessibilityLabel={option.label}
-            >
-              <View style={styles.optionIcon}>
-                <Ionicons
-                  name={option.icon}
-                  size={20}
-                  color={colors.primary}
-                />
-              </View>
-
-              <View style={styles.optionContent}>
-                <Text style={styles.optionTitle}>{option.label}</Text>
-                <Text style={styles.optionDescription}>
-                  {option.description}
-                </Text>
-              </View>
-
-              <Ionicons
-                name="chevron-forward"
-                size={18}
-                color={colors.textSecondary}
-                accessible={false}
+      <View style={styles.body}>
+        {isInitialLoading ? (
+          <View style={styles.centerState}>
+            <ActivityIndicator size="large" color={colors.primary} />
+            <Text style={styles.stateText}>Loading user policies…</Text>
+          </View>
+        ) : errorMessage ? (
+          <View style={styles.centerState}>
+            <Ionicons
+              name="document-text-outline"
+              size={34}
+              color={colors.textSecondary}
+            />
+            <Text style={styles.stateTitle}>Unable to load user policies</Text>
+            <Text style={styles.stateText}>{errorMessage}</Text>
+            {identity.ok && accessToken ? (
+              <Pressable
+                accessibilityRole="button"
+                onPress={() => void refetch()}
+                style={({ pressed }) => [
+                  styles.retryButton,
+                  pressed && styles.pressed,
+                ]}
+              >
+                <Text style={styles.retryButtonText}>Retry</Text>
+              </Pressable>
+            ) : null}
+          </View>
+        ) : policies.length > 0 ? (
+          <ScrollView
+            style={styles.scroll}
+            contentContainerStyle={styles.content}
+            showsVerticalScrollIndicator={false}
+            refreshControl={
+              <RefreshControl
+                refreshing={isRefetching}
+                onRefresh={() => void refetch()}
+                tintColor={colors.primary}
+                colors={[colors.primary]}
               />
-            </Pressable>
-          ))}
-        </View>
-      </ScrollView>
+            }
+          >
+            <View style={styles.card}>
+              {policies.map((policy, index) => {
+                const statusBadge = getResponseStatusDisplay(policy, colors);
+                const effectiveDateLabel = formatEffectiveDate(
+                  policy.effectiveFrom,
+                );
+
+                return (
+                  <Pressable
+                    key={`${policy.moduleName}:${policy.policyId}`}
+                    onPress={() =>
+                      router.push({
+                        pathname: "/user-policy/[moduleName]",
+                        params: {
+                          moduleName: policy.moduleName,
+                          policyId: String(policy.policyId),
+                          version: policy.version,
+                        },
+                      } as unknown as Href)
+                    }
+                    style={({ pressed }) => [
+                      styles.optionRow,
+                      index < policies.length - 1 && styles.optionRowBorder,
+                      pressed && styles.pressed,
+                    ]}
+                    accessibilityRole="button"
+                    accessibilityLabel={policy.policyName}
+                  >
+                    <View style={styles.indexBadge}>
+                      <Text style={styles.indexText}>{index + 1}</Text>
+                    </View>
+
+                    <View style={styles.optionContent}>
+                      <Text style={styles.optionTitle} numberOfLines={2}>
+                        {policy.policyName}
+                      </Text>
+                      <View style={styles.metaRow}>
+                        <Text style={styles.metaText} numberOfLines={1}>
+                          v{policy.version}
+                          {effectiveDateLabel ? ` · ${effectiveDateLabel}` : ""}
+                        </Text>
+
+                        {statusBadge ? (
+                          <View
+                            style={[
+                              styles.statusPill,
+                              { backgroundColor: statusBadge.bgColor },
+                            ]}
+                          >
+                            <Text
+                              style={[
+                                styles.statusPillText,
+                                { color: statusBadge.textColor },
+                              ]}
+                            >
+                              {statusBadge.label}
+                            </Text>
+                          </View>
+                        ) : null}
+                      </View>
+                    </View>
+
+                    <Ionicons
+                      name="chevron-forward"
+                      size={16}
+                      color={colors.textSecondary}
+                      accessible={false}
+                    />
+                  </Pressable>
+                );
+              })}
+            </View>
+          </ScrollView>
+        ) : (
+          <View style={styles.centerState}>
+            <Ionicons
+              name="shield-checkmark-outline"
+              size={34}
+              color={colors.textSecondary}
+            />
+            <Text style={styles.stateTitle}>No applicable user policies</Text>
+            <Text style={styles.stateText}>
+              There are currently no published user policies for your account.
+            </Text>
+          </View>
+        )}
+      </View>
     </SafeAreaView>
   );
 }
@@ -196,15 +259,22 @@ function createStyles(colors: ReturnType<typeof useTheme>["colors"]) {
       borderRadius: 12,
       backgroundColor: colors.primaryLight,
     },
+    body: {
+      flex: 1,
+      minHeight: 0,
+    },
     scroll: {
       flex: 1,
     },
     content: {
       padding: 16,
+      width: "100%",
+      maxWidth: 600,
+      alignSelf: "center",
     },
     card: {
       backgroundColor: colors.surface,
-      borderRadius: 20,
+      borderRadius: 16,
       borderWidth: 1,
       borderColor: colors.border,
       overflow: "hidden",
@@ -212,35 +282,94 @@ function createStyles(colors: ReturnType<typeof useTheme>["colors"]) {
     optionRow: {
       flexDirection: "row",
       alignItems: "center",
+      minHeight: 64,
       paddingHorizontal: 14,
-      paddingVertical: 14,
-      gap: 12,
+      paddingVertical: 11,
+      gap: 10,
     },
     optionRowBorder: {
       borderBottomWidth: StyleSheet.hairlineWidth,
       borderBottomColor: colors.border,
     },
-    optionIcon: {
-      width: 40,
-      height: 40,
-      borderRadius: 12,
+    indexBadge: {
+      width: 30,
+      height: 30,
+      borderRadius: 9,
       alignItems: "center",
       justifyContent: "center",
       backgroundColor: colors.primaryLight,
     },
+    indexText: {
+      fontSize: 12,
+      fontWeight: "800",
+      color: colors.primary,
+    },
     optionContent: {
       flex: 1,
       minWidth: 0,
+      gap: 4,
     },
     optionTitle: {
       fontSize: 14,
+      lineHeight: 19,
       fontWeight: "700",
       color: colors.textPrimary,
     },
-    optionDescription: {
-      marginTop: 3,
+    metaRow: {
+      flexDirection: "row",
+      alignItems: "center",
+      gap: 8,
+    },
+    metaText: {
       fontSize: 12,
+      lineHeight: 16,
+      fontWeight: "500",
       color: colors.textSecondary,
+      flexShrink: 1,
+    },
+    statusPill: {
+      paddingHorizontal: 7,
+      paddingVertical: 2,
+      borderRadius: 5,
+    },
+    statusPillText: {
+      fontSize: 11,
+      lineHeight: 14,
+      fontWeight: "700",
+    },
+    centerState: {
+      flex: 1,
+      padding: 24,
+      alignItems: "center",
+      justifyContent: "center",
+      gap: 12,
+    },
+    stateTitle: {
+      fontSize: 17,
+      fontWeight: "700",
+      color: colors.textPrimary,
+      textAlign: "center",
+    },
+    stateText: {
+      fontSize: 14,
+      lineHeight: 21,
+      color: colors.textSecondary,
+      textAlign: "center",
+    },
+    retryButton: {
+      marginTop: 4,
+      minHeight: 44,
+      minWidth: 120,
+      paddingHorizontal: 20,
+      borderRadius: 12,
+      backgroundColor: colors.primary,
+      alignItems: "center",
+      justifyContent: "center",
+    },
+    retryButtonText: {
+      fontSize: 14,
+      fontWeight: "700",
+      color: colors.white,
     },
     pressed: {
       opacity: 0.75,
