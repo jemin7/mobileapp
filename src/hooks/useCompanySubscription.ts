@@ -17,6 +17,8 @@ const routeModules: Partial<Record<string, MobileModule>> = {
   "task-details": "TASK",
   "create-task": "TASK",
   "task-remark": "TASK",
+  "my-task-reports": "TASK",
+  "my-task-report": "TASK",
   reimbursement: "REIMBURSEMENT",
   "reimbursement-details": "REIMBURSEMENT",
   "new-reimbursement": "REIMBURSEMENT",

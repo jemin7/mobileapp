@@ -135,6 +135,9 @@ export default function TabsLayout() {
       <Tabs.Protected guard={allowsRoute("tasks")}>
         <Tabs.Screen name="tasks" />
       </Tabs.Protected>
+      <Tabs.Protected guard={employeeSession && allowsRoute("task-details")}>
+        <Tabs.Screen name="task-details" />
+      </Tabs.Protected>
       <Tabs.Protected guard={allowsRoute("reimbursement")}>
         <Tabs.Screen name="reimbursement" />
       </Tabs.Protected>

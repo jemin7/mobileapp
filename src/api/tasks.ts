@@ -1,6 +1,7 @@
 import { apiRequest, apiUploadFile } from "./client";
 import type { EmployeeUser } from "./auth";
 import { readCursorPage } from "./cursorPage";
+import type { TaskCommunicationStatus } from "./taskReportsLogic";
 
 const siteVisitTypes = new Set(["site visit", "customer visit", "service"]);
 
@@ -18,6 +19,9 @@ export type TaskSitePunch = {
 export type TaskEngineerAssignment = {
   manageEmployeeID?: number | null;
   hrmsEmployeeId?: number | string | null;
+  engineerName?: string | null;
+  firstName?: string | null;
+  lastName?: string | null;
   engineerEmail?: string | null;
   email?: string | null;
   status?: string | null;
@@ -25,6 +29,18 @@ export type TaskEngineerAssignment = {
   requiresAccept?: boolean | null;
   showInRequests?: boolean | null;
   visitSequence?: number | null;
+};
+
+export type TaskParticipant = {
+  id?: number | null;
+  employeeId?: number | null;
+  manageEmployeeID?: number | null;
+  name?: string | null;
+  fullName?: string | null;
+  employeeFirstName?: string | null;
+  employeeLastName?: string | null;
+  role?: string | null;
+  designation?: string | null;
 };
 
 export type TaskProject = {
@@ -35,6 +51,8 @@ export type TaskProject = {
     manageEmployee?: { employeeFirstName?: string | null; employeeLastName?: string | null } | null;
   }[];
   engineerAssignments?: TaskEngineerAssignment[];
+  participants?: TaskParticipant[] | null;
+  communicationStatus?: TaskCommunicationStatus | null;
   pendingAssignmentHrmsEmployeeIds?: (number | string)[];
   sitePunches?: TaskSitePunch[];
   scheduleDateTime?: string | null;
@@ -83,12 +101,31 @@ export type TaskChatMessage = {
   id: number;
   taskID: number;
   userID?: number | null;
+  userId?: number | null;
+  senderUserId?: number | null;
+  senderUserID?: number | null;
   employeeID?: number | null;
+  employeeId?: number | null;
+  senderEmployeeId?: number | null;
+  senderEmployeeID?: number | null;
   recipientEmployeeID?: number | null;
   senderName?: string | null;
   message: string;
   attachmentUrl?: string | null;
   createdAt: string;
+  moderatedAt?: string | null;
+  removedAt?: string | null;
+  isRemoved?: boolean | null;
+  isDeleted?: boolean | null;
+  moderationStatus?: string | null;
+  removedMessage?: string | null;
+  moderationMessage?: string | null;
+  isSystemMessage?: boolean | null;
+  system?: boolean | null;
+  messageType?: string | null;
+  type?: string | null;
+  eventType?: string | null;
+  systemEvent?: string | null;
 };
 
 export type GetTasksParams = {
@@ -359,7 +396,9 @@ export async function getTaskChatPage(
   params.set("limit", "10");
   if (cursor) params.set("cursor", cursor);
   return readCursorPage<TaskChatMessage>(await apiRequest<unknown>(`/task-projects/${taskId}/chats?${params}`, {
-    token, signal,
+    token,
+    signal,
+    cache: "no-store",
   }));
 }
 
@@ -370,7 +409,7 @@ export async function getTaskChats(
 ) {
   return apiRequest<TaskChatMessage[]>(
     `/task-projects/${taskId}/chats?${buildTaskChatQuery(user)}`,
-    { method: "GET", token },
+    { method: "GET", token, cache: "no-store" },
   );
 }
 
@@ -380,28 +419,32 @@ export async function sendTaskChatMessage(
   token: string,
   message: string,
   attachmentUrl?: string,
+  statusUpdate?: { status: string; expectedStatus?: string },
 ) {
-  const senderName =
-    [user.employee?.firstName, user.employee?.lastName]
-      .filter(Boolean)
-      .join(" ") || user.username;
+  void user;
+  const body: Record<string, string> = { message };
+  if (attachmentUrl) {
+    body.attachmentUrl = attachmentUrl;
+  }
+  if (statusUpdate?.status) {
+    body.status = statusUpdate.status;
+    if (statusUpdate.expectedStatus) {
+      body.expectedStatus = statusUpdate.expectedStatus;
+    }
+  }
 
   return apiRequest<TaskChatMessage>(
-    `/task-projects/${taskId}/chats?${buildTaskChatQuery(user)}`,
+    `/task-projects/${taskId}/chats`,
     {
       method: "POST",
       token,
-      body: JSON.stringify({
-        message,
-        attachmentUrl,
-        senderName,
-        broadcast: true,
-      }),
+      body: JSON.stringify(body),
     },
   );
 }
 
 export async function uploadTaskChatAttachment(
+  taskId: number | string,
   asset: {
     uri: string;
     name?: string;
@@ -410,7 +453,7 @@ export async function uploadTaskChatAttachment(
   token: string,
 ): Promise<string> {
   const uploaded = await apiUploadFile<{ url: string }>(
-    "/files/upload",
+    `/task-projects/${taskId}/chat-attachments`,
     asset.uri,
     {
       token,
@@ -420,9 +463,10 @@ export async function uploadTaskChatAttachment(
     },
   );
 
-  if (!uploaded.url?.startsWith("/uploads/")) {
+  const url = typeof uploaded?.url === "string" ? uploaded.url.trim() : "";
+  if (!url) {
     throw new Error("Invalid attachment URL returned by server.");
   }
 
-  return uploaded.url;
+  return url;
 }

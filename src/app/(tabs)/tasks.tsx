@@ -150,6 +150,18 @@ export default function TasksScreen() {
               {hasReportees ? "Team Tasks" : "My Tasks"}
             </Text>
           </View>
+          <Pressable
+            onPress={() => router.push("/my-task-reports")}
+            style={({ pressed }) => [
+              styles.myReportsButton,
+              pressed && styles.pressed,
+            ]}
+            accessibilityRole="button"
+            accessibilityLabel="Open My Task Reports"
+          >
+            <Ionicons name="flag-outline" size={16} color={colors.primary} />
+            <Text style={styles.myReportsButtonText}>My Reports</Text>
+          </Pressable>
         </View>
 
         <FlatList
@@ -644,6 +656,20 @@ function createStyles(colors: {
       fontSize: 21,
       fontWeight: "800",
       color: colors.textPrimary,
+    },
+    myReportsButton: {
+      flexDirection: "row",
+      alignItems: "center",
+      gap: 6,
+      paddingHorizontal: 11,
+      paddingVertical: 8,
+      borderRadius: 12,
+      backgroundColor: colors.primaryLight,
+    },
+    myReportsButtonText: {
+      fontSize: 12,
+      fontWeight: "800",
+      color: colors.primary,
     },
     createTaskButton: {
       position: "absolute",

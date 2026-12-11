@@ -1,13 +1,20 @@
 import { Ionicons } from "@expo/vector-icons";
-import { useLocalSearchParams, useRouter } from "expo-router";
+import { useQuery } from "@tanstack/react-query";
+import { useFocusEffect, useLocalSearchParams, useRouter } from "expo-router";
+import { useCallback } from "react";
 import { Pressable, ScrollView, StyleSheet, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 
-import type { TaskProject } from "../api/tasks";
-import { AppText as Text } from "../components/InterTypography";
-import TaskSiteVisitCard from "../components/TaskSiteVisitCard";
-import { isSiteVisitTaskType } from "../api/tasks";
-import { useTheme } from "../theme/ThemeProvider";
+import {
+  getTaskProject,
+  isSiteVisitTaskType,
+  type TaskProject,
+} from "../../api/tasks";
+import { useAuth } from "../../auth/AuthProvider";
+import { AppText as Text } from "../../components/InterTypography";
+import TaskSiteVisitCard from "../../components/TaskSiteVisitCard";
+import { useTaskCommunicationStatus } from "../../hooks/useTaskModeration";
+import { useTheme } from "../../theme/ThemeProvider";
 
 function parseTask(value?: string): TaskProject | null {
   if (!value) return null;
@@ -43,10 +50,51 @@ function formatDate(value?: string | null) {
 export default function TaskDetailsScreen() {
   const router = useRouter();
   const { colors } = useTheme();
+  const { user, accessToken } = useAuth();
   const params = useLocalSearchParams<{ task?: string }>();
   const rawTask = Array.isArray(params.task) ? params.task[0] : params.task;
-  const task = parseTask(rawTask);
+  const initialTask = parseTask(rawTask);
   const styles = createStyles(colors);
+
+  const numericTaskId =
+    initialTask != null &&
+    Number.isSafeInteger(Number(initialTask.id)) &&
+    Number(initialTask.id) > 0
+      ? Number(initialTask.id)
+      : null;
+  const employeeId = user?.employee?.id ?? null;
+
+  const taskQuery = useQuery({
+    queryKey: ["tasks", "detail", numericTaskId, user?.id, employeeId, user?.companyID],
+    enabled: Boolean(numericTaskId && user && accessToken),
+    queryFn: ({ signal }) => {
+      if (!numericTaskId || !user || !accessToken) {
+        throw new Error("Task unavailable.");
+      }
+      return getTaskProject(numericTaskId, user, accessToken, signal);
+    },
+    staleTime: 0,
+    retry: 1,
+  });
+
+  const task = taskQuery.data ?? initialTask;
+  const refetchTask = taskQuery.refetch;
+  const {
+    status: communicationStatus,
+    isSuspended,
+    formattedCountdown,
+    isVerifyingRecovery,
+    refreshCommunicationStatus,
+  } = useTaskCommunicationStatus(numericTaskId, taskQuery.data?.communicationStatus);
+
+  useFocusEffect(
+    useCallback(() => {
+      if (numericTaskId && user && accessToken) {
+        void refetchTask({ cancelRefetch: false });
+        void refreshCommunicationStatus();
+      }
+    }, [accessToken, numericTaskId, refetchTask, refreshCommunicationStatus, user]),
+  );
 
   const handleBack = () => {
     if (router.canGoBack()) router.back();
@@ -61,22 +109,30 @@ export default function TaskDetailsScreen() {
   const createdBy = employeeName || task?.createdByName?.trim() || creator?.employeeID;
   const siteName = task?.site?.branchName?.trim() || task?.siteName?.trim();
   const siteAddress = task?.site?.address?.trim() || task?.siteAddress?.trim();
-  const contacts = (task?.contacts ?? []).map((contact) =>
-    [contact.contactName, contact.designation, contact.contactNumber, contact.contactEmail]
-      .map((part) => part?.trim())
-      .filter(Boolean)
-      .join("\n"),
-  ).filter(Boolean).join("\n\n");
-  const tags = [...new Set((task?.projectTags ?? [])
-    .flatMap(({ tag }) => tag?.name?.trim() || []))];
+  const contacts = (task?.contacts ?? [])
+    .map((contact) =>
+      [contact.contactName, contact.designation, contact.contactNumber, contact.contactEmail]
+        .map((part) => part?.trim())
+        .filter(Boolean)
+        .join("\n"),
+    )
+    .filter(Boolean)
+    .join("\n\n");
+  const tags = [
+    ...new Set((task?.projectTags ?? []).flatMap(({ tag }) => tag?.name?.trim() || [])),
+  ];
   const customer = task?.customer?.customerName?.trim() || task?.customerName?.trim();
   const status = task?.status?.trim();
   const priority = task?.priority?.trim();
   const dueDate = formatDate(task?.dueAt ?? task?.dueDateTime ?? task?.dueDate);
   const description = task?.description?.trim();
 
+  const taskTitle = task?.taskName?.trim() || (task ? `Task #${task.id}` : "Task");
+  const suspension = communicationStatus?.suspension;
+  const suspensionExpiry = formatDate(suspension?.expiresAt);
+
   return (
-    <SafeAreaView style={styles.safeArea} edges={["top", "left", "right", "bottom"]}>
+    <SafeAreaView style={styles.safeArea} edges={["top", "left", "right"]}>
       <View style={styles.header}>
         <Pressable
           onPress={handleBack}
@@ -86,7 +142,9 @@ export default function TaskDetailsScreen() {
         >
           <Ionicons name="arrow-back" size={21} color={colors.textPrimary} />
         </Pressable>
-        <Text accessibilityRole="header" style={styles.headerTitle}>Task Details</Text>
+        <Text accessibilityRole="header" style={styles.headerTitle}>
+          Task Details
+        </Text>
       </View>
 
       {!task ? (
@@ -100,12 +158,34 @@ export default function TaskDetailsScreen() {
         </View>
       ) : (
         <ScrollView contentContainerStyle={styles.content}>
+          {isSuspended ? (
+            <View style={styles.suspensionCard} accessibilityRole="alert">
+              <View style={styles.suspensionHeading}>
+                <Ionicons name="ban-outline" size={18} color={colors.danger} />
+                <Text style={styles.suspensionTitle}>
+                  Task Messaging Temporarily Suspended
+                </Text>
+              </View>
+              <Text style={styles.suspensionBody}>
+                {suspension?.durationMinutes
+                  ? `Duration: ${suspension.durationMinutes} min`
+                  : "Posting messages and attachments is temporarily disabled in this task."}
+                {suspensionExpiry ? ` · Expires: ${suspensionExpiry}` : ""}
+              </Text>
+              <Text style={styles.suspensionCountdown}>
+                {isVerifyingRecovery
+                  ? "Verifying restored access..."
+                  : `Time remaining: ${formattedCountdown}`}
+              </Text>
+            </View>
+          ) : null}
+
           <View style={styles.summaryCard}>
             <Text accessibilityRole="header" style={styles.taskTitle}>
-              {task.taskName?.trim() || `Task #${task.id}`}
+              {taskTitle}
             </Text>
             <Text style={styles.taskCode}>Task ID · {task.taskCode || task.id}</Text>
-            {(status || priority) ? (
+            {status || priority ? (
               <View style={styles.chipRow}>
                 {status ? <Text style={styles.statusChip}>{status}</Text> : null}
                 {priority ? (
@@ -125,40 +205,74 @@ export default function TaskDetailsScreen() {
                 </View>
               </View>
             ) : null}
+
+            <Pressable
+              onPress={() =>
+                router.push({
+                  pathname: "/task-remark",
+                  params: { task: JSON.stringify(task) },
+                })
+              }
+              style={styles.chatCtaButton}
+              accessibilityRole="button"
+            >
+              <Ionicons name="chatbubbles-outline" size={18} color={colors.white} />
+              <Text style={styles.chatCtaText}>Open Task Remark</Text>
+            </Pressable>
           </View>
 
-          <DetailGroup title="Site details" rows={[
-            ["Customer", customer],
-            ["Site name", siteName],
-            ["Site address", siteAddress],
-            ["Customer contacts", contacts],
-          ]} styles={styles} />
+          <DetailGroup
+            title="Site details"
+            rows={[
+              ["Customer", customer],
+              ["Site name", siteName],
+              ["Site address", siteAddress],
+              ["Customer contacts", contacts],
+            ]}
+            styles={styles}
+          />
 
-          {isSiteVisitTaskType(task.taskType) && Number.isSafeInteger(Number(task.id)) && Number(task.id) > 0 ? (
+          {isSiteVisitTaskType(task.taskType) &&
+          Number.isSafeInteger(Number(task.id)) &&
+          Number(task.id) > 0 ? (
             <TaskSiteVisitCard key={task.id} taskId={Number(task.id)} />
           ) : null}
 
           {tags.length ? (
             <View style={styles.card}>
-              <Text accessibilityRole="header" style={styles.sectionTitle}>Tags</Text>
+              <Text accessibilityRole="header" style={styles.sectionTitle}>
+                Tags
+              </Text>
               <View style={styles.chipRow}>
-                {tags.map((tag) => <Text key={tag} style={styles.tagChip}>{tag}</Text>)}
+                {tags.map((tag) => (
+                  <Text key={tag} style={styles.tagChip}>
+                    {tag}
+                  </Text>
+                ))}
               </View>
             </View>
           ) : null}
 
           {description ? (
             <View style={styles.card}>
-              <Text accessibilityRole="header" style={styles.sectionTitle}>Description</Text>
-              <Text selectable style={styles.detailValue}>{description}</Text>
+              <Text accessibilityRole="header" style={styles.sectionTitle}>
+                Description
+              </Text>
+              <Text selectable style={styles.detailValue}>
+                {description}
+              </Text>
             </View>
           ) : null}
 
-          <DetailGroup title="Activity" rows={[
-            ["Created by", createdBy],
-            ["Created at", formatDate(task.createdAt)],
-            ["Last updated at", formatDate(task.updatedAt)],
-          ]} styles={styles} />
+          <DetailGroup
+            title="Activity"
+            rows={[
+              ["Created by", createdBy],
+              ["Created at", formatDate(task.createdAt)],
+              ["Last updated at", formatDate(task.updatedAt)],
+            ]}
+            styles={styles}
+          />
         </ScrollView>
       )}
     </SafeAreaView>
@@ -179,11 +293,15 @@ function DetailGroup({
 
   return (
     <View style={styles.card}>
-      <Text accessibilityRole="header" style={styles.sectionTitle}>{title}</Text>
+      <Text accessibilityRole="header" style={styles.sectionTitle}>
+        {title}
+      </Text>
       {visibleRows.map(([label, value]) => (
         <View key={label} style={styles.detailRow}>
           <Text style={styles.detailLabel}>{label}</Text>
-          <Text selectable style={styles.detailValue}>{value}</Text>
+          <Text selectable style={styles.detailValue}>
+            {value}
+          </Text>
         </View>
       ))}
     </View>
@@ -211,8 +329,20 @@ function createStyles(colors: ReturnType<typeof useTheme>["colors"]) {
       borderWidth: 1,
       borderColor: colors.border,
     },
-    headerTitle: { fontSize: 21, fontWeight: "800", color: colors.textPrimary },
+    headerTitle: { flex: 1, fontSize: 21, fontWeight: "800", color: colors.textPrimary },
     content: { paddingHorizontal: 16, paddingBottom: 24, gap: 12 },
+    suspensionCard: {
+      padding: 14,
+      borderRadius: 16,
+      backgroundColor: colors.dangerBackground,
+      borderWidth: 1,
+      borderColor: colors.danger,
+      gap: 4,
+    },
+    suspensionHeading: { flexDirection: "row", alignItems: "center", gap: 6 },
+    suspensionTitle: { fontSize: 13, fontWeight: "800", color: colors.danger },
+    suspensionBody: { fontSize: 12, color: colors.textPrimary, lineHeight: 18 },
+    suspensionCountdown: { fontSize: 12, fontWeight: "800", color: colors.danger },
     card: {
       padding: 16,
       gap: 12,
@@ -267,6 +397,21 @@ function createStyles(colors: ReturnType<typeof useTheme>["colors"]) {
       paddingTop: 12,
       borderTopWidth: StyleSheet.hairlineWidth,
       borderTopColor: colors.border,
+    },
+    chatCtaButton: {
+      marginTop: 4,
+      minHeight: 44,
+      borderRadius: 12,
+      backgroundColor: colors.primary,
+      flexDirection: "row",
+      alignItems: "center",
+      justifyContent: "center",
+      gap: 8,
+    },
+    chatCtaText: {
+      fontSize: 13,
+      fontWeight: "800",
+      color: colors.white,
     },
     sectionTitle: { fontSize: 16, fontWeight: "800", color: colors.textPrimary },
     detailRow: { gap: 3 },

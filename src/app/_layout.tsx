@@ -239,17 +239,6 @@ function AppLayout() {
             <Stack.Screen name="payslip/[id]" options={{ headerShown: false }} />
           </Stack.Protected>
 
-          <Stack.Protected guard={allowsRoute("task-details")}>
-            <Stack.Screen
-              name="task-details"
-              options={{
-                headerShown: false,
-                contentStyle: {
-                  backgroundColor: theme === "dark" ? "#0F1115" : "#F7F8FA",
-                },
-              }}
-            />
-          </Stack.Protected>
           <Stack.Protected guard={allowsRoute("create-task")}>
             <Stack.Screen
               name="create-task"
@@ -265,6 +254,27 @@ function AppLayout() {
           <Stack.Protected guard={allowsRoute("task-remark")}>
             <Stack.Screen
               name="task-remark"
+              options={{
+                headerShown: false,
+                contentStyle: {
+                  backgroundColor: theme === "dark" ? "#0F1115" : "#F7F8FA",
+                },
+              }}
+            />
+          </Stack.Protected>
+
+          <Stack.Protected guard={allowsRoute("my-task-reports")}>
+            <Stack.Screen
+              name="my-task-reports"
+              options={{
+                headerShown: false,
+                contentStyle: {
+                  backgroundColor: theme === "dark" ? "#0F1115" : "#F7F8FA",
+                },
+              }}
+            />
+            <Stack.Screen
+              name="my-task-report/[reportId]"
               options={{
                 headerShown: false,
                 contentStyle: {

@@ -278,6 +278,7 @@ export async function apiDownloadWithAuth(
   destinationUri: string,
   token: string | null,
   accept = "*/*",
+  options?: { noStore?: boolean },
 ) {
   let isApiRequest = false;
 
@@ -302,6 +303,9 @@ export async function apiDownloadWithAuth(
     FileSystem.downloadAsync(url, destinationUri, {
       headers: {
         Accept: accept,
+        ...(options?.noStore
+          ? { "Cache-Control": "no-store", Pragma: "no-cache" }
+          : {}),
         ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
       },
     });

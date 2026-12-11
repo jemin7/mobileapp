@@ -1,10 +1,13 @@
-import { useEffect, useRef, useState } from "react";
-import { Stack, useLocalSearchParams, useRouter } from "expo-router";
-import { apiDownloadWithAuth, resolveBackendFileUrl } from "../api/client";
-import type { ReportTarget } from "../api/messagingSafety";
+import { Ionicons } from "@expo/vector-icons";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useCursorList } from "../hooks/useCursorList";
-import CursorListFooter from "../components/CursorListFooter";
+import * as DocumentPicker from "expo-document-picker";
+import { File } from "expo-file-system";
+import * as ImagePicker from "expo-image-picker";
+import * as FileSystem from "expo-file-system/legacy";
+import * as IntentLauncher from "expo-intent-launcher";
+import * as Sharing from "expo-sharing";
+import { useFocusEffect, useLocalSearchParams, useRouter } from "expo-router";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ActivityIndicator,
   Alert,
@@ -13,30 +16,27 @@ import {
   KeyboardAvoidingView,
   Linking,
   Modal,
+  type NativeScrollEvent,
+  type NativeSyntheticEvent,
   Platform,
   Pressable,
   StyleSheet,
   View,
 } from "react-native";
-import LoadingSkeleton from "../components/LoadingSkeleton";
-import ChatImagePreview from "../components/ChatImagePreview";
-import MessagingSafetyDialog, { type SafetyOverlay } from "../components/MessagingSafetyDialog";
-import { useMessagingSafety } from "../hooks/useMessagingSafety";
-import * as FileSystem from "expo-file-system/legacy";
-import * as IntentLauncher from "expo-intent-launcher";
-import * as Sharing from "expo-sharing";
-import { Ionicons } from "@expo/vector-icons";
-import * as ImagePicker from "expo-image-picker";
-import { requestCameraAccess } from "../utils/cameraPermission";
-import * as DocumentPicker from "expo-document-picker";
-import { File } from "expo-file-system";
-import {
-  AppText as Text,
-  AppTextInput as TextInput,
-} from "../components/InterTypography";
 import { SafeAreaView } from "react-native-safe-area-context";
+
+import { ApiError, apiDownloadWithAuth, resolveBackendFileUrl } from "../api/client";
+import {
+  extractReportableTaskParticipants,
+  isModeratedTaskChatMessage,
+  isTaskChatMessageReportable,
+  isTaskCommunicationSuspendedError,
+  sanitizeTaskChatMessage,
+  type TaskReportTarget,
+} from "../api/taskReportsLogic";
 import {
   getTaskChatPage,
+  getTaskProject,
   sendTaskChatMessage,
   type TaskChatMessage,
   type TaskProject,
@@ -44,8 +44,23 @@ import {
   uploadTaskChatAttachment,
 } from "../api/tasks";
 import { useAuth } from "../auth/AuthProvider";
+import ChatImagePreview from "../components/ChatImagePreview";
+import CursorListFooter from "../components/CursorListFooter";
+import {
+  AppText as Text,
+  AppTextInput as TextInput,
+} from "../components/InterTypography";
+import LoadingSkeleton from "../components/LoadingSkeleton";
+import TaskParticipantsModal from "../components/TaskParticipantsModal";
+import TaskReportDialog from "../components/TaskReportDialog";
+import { useCursorList } from "../hooks/useCursorList";
 import { useScreenActive } from "../hooks/useScreenActive";
+import {
+  scrubModeratedMessagesFromCache,
+  useTaskCommunicationStatus,
+} from "../hooks/useTaskModeration";
 import { useTheme } from "../theme/ThemeProvider";
+import { requestCameraAccess } from "../utils/cameraPermission";
 
 function parseTask(value?: string): TaskProject | null {
   try {
@@ -69,6 +84,11 @@ type PendingTaskAttachment = {
   uploadedUrl?: string;
 };
 
+type MessageActionMenuState = {
+  message: TaskChatMessage;
+  senderName: string;
+  messagePreview: string;
+} | null;
 
 function isTaskImage(path: string) {
   return /\.(jpe?g|png|gif|webp|heic|heif)(?:[?#]|$)/i.test(path);
@@ -109,6 +129,18 @@ function formatAttachmentSize(size?: number) {
     : `${(size / (1024 * 1024)).toFixed(1)} MB`;
 }
 
+function formatExpiryTimestamp(value?: string | null): string | null {
+  if (!value) return null;
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return value;
+  return date.toLocaleString(undefined, {
+    day: "numeric",
+    month: "short",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+}
+
 function getNextTaskStatus(
   currentStatus?: string | null,
 ): NextTaskStatus | null {
@@ -116,19 +148,14 @@ function getNextTaskStatus(
 
   const nextStatuses: Record<string, NextTaskStatus> = {
     open: "Work in Progress",
-
     wip: "Completed",
     "work in progress": "Completed",
     "in progress": "Completed",
-
     completed: "Reopen",
     closed: "Reopen",
-
     reopen: "Open",
     reopened: "Open",
     "re-opened": "Open",
-
-    // Support existing tasks with legacy statuses.
     scheduled: "Work in Progress",
     rescheduled: "Work in Progress",
     "on-hold": "Work in Progress",
@@ -224,96 +251,208 @@ export default function TaskRemarkScreen() {
   const router = useRouter();
   const { colors } = useTheme();
   const { user, accessToken } = useAuth();
-  const employeeId = user?.employee?.id ?? user?.id ?? null;
+  const employeeId = user?.employee?.id ?? null;
+  const scopedAccountId = employeeId ?? user?.id ?? null;
   const params = useLocalSearchParams<{ task?: string }>();
   const rawTask = Array.isArray(params.task) ? params.task[0] : params.task;
-  const task = parseTask(rawTask);
+  const initialTask = parseTask(rawTask);
   const styles = createStyles(colors);
 
+  const numericTaskId =
+    initialTask != null &&
+    Number.isSafeInteger(Number(initialTask.id)) &&
+    Number(initialTask.id) > 0
+      ? Number(initialTask.id)
+      : null;
+
   const [draft, setDraft] = useState("");
+  const [statusRemarkDraft, setStatusRemarkDraft] = useState("");
+  const [sendErrorMessage, setSendErrorMessage] = useState<string | null>(null);
   const [isPullRefreshing, setIsPullRefreshing] = useState(false);
-  const [currentStatus, setCurrentStatus] = useState(task?.status ?? "Open");
-  const statusVisual = getTaskStatusVisual(
-    getTaskStatusLabel(currentStatus),
-    colors,
-  );
+  const [currentStatus, setCurrentStatus] = useState(initialTask?.status ?? "Open");
   const [statusPickerVisible, setStatusPickerVisible] = useState(false);
   const [attachmentPickerVisible, setAttachmentPickerVisible] = useState(false);
   const [pendingAttachment, setPendingAttachment] =
     useState<PendingTaskAttachment | null>(null);
 
-  const canUpdateTaskStatus = Boolean(
-    task?.createdByEmployeeID != null &&
-    user?.employee?.id != null &&
-    Number(task.createdByEmployeeID) === Number(user.employee.id),
-  );
+  const [headerMenuVisible, setHeaderMenuVisible] = useState(false);
+  const [participantsModalVisible, setParticipantsModalVisible] = useState(false);
+  const [messageMenu, setMessageMenu] = useState<MessageActionMenuState>(null);
+  const [reportTarget, setReportTarget] = useState<TaskReportTarget | null>(null);
 
   const queryClient = useQueryClient();
   const listRef = useRef<FlatList<TaskChatMessage>>(null);
+  const shouldStickToBottomRef = useRef(true);
+  const userInteractedWithScrollRef = useRef(false);
   const isScreenActive = useScreenActive();
-  const { enabled: safetyEnabled } = useMessagingSafety();
-  const [messageReport, setMessageReport] = useState<Extract<ReportTarget, { type: "message" }> | null>(null);
-  const [participantMenu, setParticipantMenu] = useState<SafetyOverlay | null>(null);
+  const seenModeratedIdsRef = useRef<Set<number>>(new Set());
 
-  function closeParticipantSafety() {
-    setParticipantMenu(null);
-    setMessageReport(null);
-  }
+  const taskQuery = useQuery({
+    queryKey: ["tasks", "detail", numericTaskId, user?.id, employeeId, user?.companyID],
+    enabled: Boolean(isScreenActive && numericTaskId && user && accessToken),
+    queryFn: ({ signal }) => {
+      if (!numericTaskId || !user || !accessToken) {
+        throw new Error("Task unavailable.");
+      }
+      return getTaskProject(numericTaskId, user, accessToken, signal);
+    },
+    staleTime: 0,
+    retry: 1,
+  });
 
-  const safetyOverlay: SafetyOverlay | null = messageReport
-    ? { kind: "report", target: messageReport }
-    : participantMenu;
+  const task = taskQuery.data ?? initialTask;
+  const refetchTask = taskQuery.refetch;
+  const taskTitle = task?.taskName?.trim() || (task ? `Task #${task.id}` : "Task");
+
+  useEffect(() => {
+    if (taskQuery.data?.status) {
+      setCurrentStatus(taskQuery.data.status);
+    }
+  }, [taskQuery.data?.status]);
+
+  const {
+    status: communicationStatus,
+    isSuspended,
+    canSendMessage,
+    canUploadAttachment,
+    formattedCountdown,
+    isVerifyingRecovery,
+    refreshCommunicationStatus,
+  } = useTaskCommunicationStatus(numericTaskId, taskQuery.data?.communicationStatus);
+
+  const isMessagingBlocked = isSuspended || !canSendMessage;
+  const isAttachmentBlocked = isSuspended || !canUploadAttachment;
+
+  // Clear task-level suspension error automatically once server restores messaging access.
+  useEffect(() => {
+    if (!isMessagingBlocked && sendErrorMessage) {
+      setSendErrorMessage(null);
+    }
+  }, [isMessagingBlocked, sendErrorMessage]);
+
+  useFocusEffect(
+    useCallback(() => {
+      if (numericTaskId && user && accessToken) {
+        void refetchTask({ cancelRefetch: false });
+        void refreshCommunicationStatus();
+      }
+    }, [accessToken, numericTaskId, refetchTask, refreshCommunicationStatus, user]),
+  );
+
+  const statusVisual = getTaskStatusVisual(
+    getTaskStatusLabel(currentStatus),
+    colors,
+  );
+
+  const canUpdateTaskStatus = Boolean(
+    task?.createdByEmployeeID != null &&
+      employeeId != null &&
+      Number(task.createdByEmployeeID) === Number(employeeId),
+  );
 
   const chatsQuery = useQuery({
-    queryKey: ["task-chats", task?.id, employeeId],
+    queryKey: ["task-chats", task?.id, scopedAccountId, user?.companyID],
     queryFn: ({ signal }) => {
-      if (!task || !user || !accessToken) throw new Error("Unable to load task remarks.");
+      if (!task || !user || !accessToken) {
+        throw new Error("Unable to load task remarks.");
+      }
       return getTaskChatPage(task.id, user, accessToken, null, signal);
     },
-    enabled: Boolean(
-      isScreenActive &&
-      task &&
-      user &&
-      accessToken &&
-      employeeId,
-    ),
+    enabled: Boolean(isScreenActive && task && user && accessToken && scopedAccountId),
     refetchInterval: 15_000,
     refetchIntervalInBackground: false,
   });
+
   const [historyStart, setHistoryStart] = useState<{ taskId: string; cursor: string } | null>(null);
-  const historyCursor = historyStart?.taskId === String(task?.id) ? historyStart.cursor : null;
+  const historyCursor =
+    historyStart?.taskId === String(task?.id) ? historyStart.cursor : null;
   const history = useCursorList(
-    ["task-chat-history", task?.id, employeeId, historyCursor],
-    Boolean(
-      isScreenActive &&
-      historyCursor &&
-      task &&
-      user &&
-      accessToken,
-    ),
+    ["task-chat-history", task?.id, scopedAccountId, user?.companyID, historyCursor],
+    Boolean(isScreenActive && historyCursor && task && user && accessToken),
     (cursor, signal) => {
-      if (!task || !user || !accessToken || !historyCursor) throw new Error("Unable to load task remark history.");
+      if (!task || !user || !accessToken || !historyCursor) {
+        throw new Error("Unable to load task remark history.");
+      }
       return getTaskChatPage(task.id, user, accessToken, cursor ?? historyCursor, signal);
     },
   );
 
+  // When refreshed chats include moderatedAt messages, scrub cached originals and refresh communication status.
+  useEffect(() => {
+    if (!task) return;
+    const rawItems = [...(history.data ?? []), ...(chatsQuery.data?.items ?? [])];
+    if (!rawItems.length) return;
+
+    const newlyModerated: TaskChatMessage[] = [];
+    for (const item of rawItems) {
+      if (isModeratedTaskChatMessage(item) && !seenModeratedIdsRef.current.has(item.id)) {
+        seenModeratedIdsRef.current.add(item.id);
+        newlyModerated.push(item);
+      }
+    }
+
+    if (newlyModerated.length > 0) {
+      scrubModeratedMessagesFromCache(queryClient, task.id, newlyModerated);
+      void refreshCommunicationStatus();
+    }
+  }, [chatsQuery.data?.items, history.data, queryClient, refreshCommunicationStatus, task]);
+
+  const messages = useMemo(() => {
+    const merged = [
+      ...new Map(
+        [...(history.data ?? []), ...(chatsQuery.data?.items ?? [])].map((message) => [
+          message.id,
+          sanitizeTaskChatMessage(message),
+        ] as const),
+      ).values(),
+    ];
+    return merged.sort(
+      (a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt) || a.id - b.id,
+    );
+  }, [chatsQuery.data?.items, history.data]);
+
+  const participants = useMemo(
+    () => extractReportableTaskParticipants(task, employeeId),
+    [employeeId, task],
+  );
+
+  const handleTaskSuspendedError = useCallback(
+    (error: unknown): string => {
+      if (error instanceof ApiError && isTaskCommunicationSuspendedError(error.status, error.data)) {
+        void refreshCommunicationStatus();
+        void refetchTask({ cancelRefetch: false });
+        return error.message || "Your messaging access is temporarily suspended for this task.";
+      }
+      return error instanceof Error && error.message.trim()
+        ? error.message
+        : "Message could not be sent.";
+    },
+    [refetchTask, refreshCommunicationStatus],
+  );
+
   const sendMutation = useMutation({
     mutationFn: async () => {
-      if (
-        !task ||
-        !user ||
-        !accessToken ||
-        (!draft.trim() && !pendingAttachment)
-      ) {
+      if (!task || !user || !accessToken) {
+        throw new Error("Unable to send message.");
+      }
+      if (isMessagingBlocked) {
+        throw new Error("Messaging is currently suspended for this task.");
+      }
+      if (!draft.trim() && !pendingAttachment) {
         throw new Error("Enter a message or choose an attachment.");
       }
 
       let attachmentUrl: string | undefined;
 
       if (pendingAttachment) {
+        if (!pendingAttachment.uploadedUrl && isAttachmentBlocked) {
+          throw new Error("Attachment uploads are currently disabled for this task.");
+        }
+
         attachmentUrl =
           pendingAttachment.uploadedUrl ??
           (await uploadTaskChatAttachment(
+            task.id,
             {
               uri: pendingAttachment.uri,
               name: pendingAttachment.name,
@@ -339,45 +478,96 @@ export default function TaskRemarkScreen() {
         attachmentUrl,
       );
     },
+    onMutate: () => {
+      setSendErrorMessage(null);
+    },
     onSuccess: async () => {
       setDraft("");
       setPendingAttachment(null);
+      setSendErrorMessage(null);
+      shouldStickToBottomRef.current = true;
+      userInteractedWithScrollRef.current = false;
 
       await queryClient.invalidateQueries({
         queryKey: ["task-chats", task?.id],
       });
+      requestAnimationFrame(() => {
+        listRef.current?.scrollToEnd({ animated: true });
+      });
+    },
+    onError: (error) => {
+      setSendErrorMessage(handleTaskSuspendedError(error));
     },
   });
 
+  // Status-only action (remains available even while messaging is suspended).
   const statusMutation = useMutation({
     mutationFn: (status: NextTaskStatus) => {
       if (!task || !user || !accessToken) {
         throw new Error("Unable to update task status.");
       }
-
       return updateTaskStatus(task.id, user, accessToken, status);
     },
     onSuccess: async (_updated, status) => {
       setCurrentStatus(status);
+      setStatusRemarkDraft("");
       setStatusPickerVisible(false);
 
       await Promise.all([
-        queryClient.invalidateQueries({
-          queryKey: ["task-chats", task?.id],
-        }),
-        queryClient.invalidateQueries({
-          queryKey: ["tasks", "list"],
-        }),
+        queryClient.invalidateQueries({ queryKey: ["task-chats", task?.id] }),
+        queryClient.invalidateQueries({ queryKey: ["tasks", "list"] }),
+        queryClient.invalidateQueries({ queryKey: ["tasks", "detail", numericTaskId] }),
       ]);
     },
   });
 
-  const messages = [...new Map(
-    [...(history.data ?? []), ...(chatsQuery.data?.items ?? [])].map((message) => [message.id, message] as const),
-  ).values()].sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt) || a.id - b.id);
+  // Combined status + message action (disabled when suspended).
+  const combinedStatusMutation = useMutation({
+    mutationFn: ({
+      status,
+      expectedStatus,
+      message,
+    }: {
+      status: NextTaskStatus;
+      expectedStatus: string;
+      message: string;
+    }) => {
+      if (!task || !user || !accessToken) {
+        throw new Error("Unable to update task status.");
+      }
+      if (isMessagingBlocked) {
+        throw new Error("Combined status remarks are disabled while suspended.");
+      }
+      return sendTaskChatMessage(task.id, user, accessToken, message, undefined, {
+        status,
+        expectedStatus,
+      });
+    },
+    onSuccess: async (_created, variables) => {
+      setCurrentStatus(variables.status);
+      setStatusRemarkDraft("");
+      setStatusPickerVisible(false);
+
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ["task-chats", task?.id] }),
+        queryClient.invalidateQueries({ queryKey: ["tasks", "list"] }),
+        queryClient.invalidateQueries({ queryKey: ["tasks", "detail", numericTaskId] }),
+      ]);
+    },
+    onError: (error) => {
+      const msg = handleTaskSuspendedError(error);
+      setSendErrorMessage(msg);
+    },
+  });
+
   const newestMessageId = messages.at(-1)?.id;
-  const canLoadHistory = historyCursor ? history.hasNextPage || history.isLoading || history.isError : Boolean(chatsQuery.data?.nextCursor);
+  const canLoadHistory = historyCursor
+    ? history.hasNextPage || history.isLoading || history.isError
+    : Boolean(chatsQuery.data?.nextCursor);
+
   const loadHistory = () => {
+    shouldStickToBottomRef.current = false;
+    userInteractedWithScrollRef.current = true;
     if (historyCursor) {
       if (history.isError && !history.data) void history.refetch();
       else history.loadMore();
@@ -388,82 +578,56 @@ export default function TaskRemarkScreen() {
     }
   };
 
-  function openTaskChatActions() {
-    const myEmployeeId = user?.employee?.id;
-    const isTaskParticipant = myEmployeeId != null && (
-      task?.createdByEmployeeID === myEmployeeId ||
-      task?.assignments?.some((assignment) => assignment.manageEmployeeID === myEmployeeId) ||
-      task?.engineerAssignments?.some((assignment) => assignment.manageEmployeeID === myEmployeeId)
-    );
-    const reportableMessages = safetyEnabled
-      ? messages.flatMap((message) => {
-          const sender = message.employeeID;
-          if (
-            myEmployeeId == null || typeof sender !== "number" || !Number.isSafeInteger(sender) ||
-            sender < 1 || sender === myEmployeeId || !Number.isSafeInteger(message.id) || message.id < 1 ||
-            (message.recipientEmployeeID != null
-              ? message.recipientEmployeeID !== myEmployeeId
-              : !isTaskParticipant)
-          ) return [];
-
-          const target: Extract<ReportTarget, { type: "message" }> = {
-            type: "message",
-            taskChatId: message.id,
-            employeeId: sender,
-            name: message.senderName?.trim() || `Employee #${sender}`,
-            preview: message.message?.trim() || (message.attachmentUrl ? "Attachment" : "Message"),
-          };
-          return [{
-            label: target.name,
-            detail: target.preview.replace(/\s+/g, " ").slice(0, 100),
-            icon: "chatbubble-outline" as const,
-            onPress: () => setMessageReport(target),
-          }];
-        }).reverse()
-      : [];
-
-    if (!reportableMessages.length) {
-      Alert.alert(
-        "Task Remark Safety",
-        "There are no messages from other participants to report yet.",
-      );
-      return;
-    }
-
-    setParticipantMenu({
-      kind: "menu",
-      presentation: "task",
-      title: "Task Remark Safety",
-      actions: [
-        {
-          label: "Report Message",
-          icon: "flag-outline" as const,
-          onPress: () => setParticipantMenu({
-            kind: "menu",
-            presentation: "task",
-            title: "Report Message",
-            actions: reportableMessages,
-          }),
-        },
-      ],
-    });
-  }
-
   const handlePullToRefresh = async () => {
     setIsPullRefreshing(true);
     try {
       setHistoryStart(null);
-      await chatsQuery.refetch();
+      shouldStickToBottomRef.current = true;
+      userInteractedWithScrollRef.current = false;
+      await Promise.allSettled([
+        chatsQuery.refetch(),
+        refetchTask({ cancelRefetch: false }),
+        refreshCommunicationStatus(),
+      ]);
     } finally {
       setIsPullRefreshing(false);
     }
   };
 
   useEffect(() => {
-    listRef.current?.scrollToEnd({ animated: true });
+    shouldStickToBottomRef.current = true;
+    userInteractedWithScrollRef.current = false;
+  }, [task?.id]);
+
+  useEffect(() => {
+    if (!newestMessageId || !shouldStickToBottomRef.current) return;
+    const animated = userInteractedWithScrollRef.current;
+    const frameId = requestAnimationFrame(() => {
+      listRef.current?.scrollToEnd({ animated });
+    });
+    return () => cancelAnimationFrame(frameId);
   }, [newestMessageId, task?.id]);
 
+  const handleListScroll = useCallback(
+    (event: NativeSyntheticEvent<NativeScrollEvent>) => {
+      if (!userInteractedWithScrollRef.current) return;
+      const { contentOffset, contentSize, layoutMeasurement } = event.nativeEvent;
+      const distanceFromBottom =
+        contentSize.height - (contentOffset.y + layoutMeasurement.height);
+      shouldStickToBottomRef.current = distanceFromBottom <= 80;
+    },
+    [],
+  );
+
   const selectAttachment = (attachment: PendingTaskAttachment) => {
+    if (isAttachmentBlocked) {
+      Alert.alert(
+        "Attachments disabled",
+        "You cannot select or upload new attachments while task communication is suspended.",
+      );
+      return;
+    }
+
     if ((attachment.size ?? 0) > 10 * 1024 * 1024) {
       Alert.alert("File too large", "Choose a file smaller than 10 MB.");
       return;
@@ -474,6 +638,7 @@ export default function TaskRemarkScreen() {
 
   const pickCamera = async () => {
     setAttachmentPickerVisible(false);
+    if (isAttachmentBlocked) return;
 
     try {
       if (!(await requestCameraAccess("Allow camera access to take task photos."))) return;
@@ -485,7 +650,6 @@ export default function TaskRemarkScreen() {
 
       if (!result.canceled && result.assets[0]) {
         const asset = result.assets[0];
-
         selectAttachment({
           uri: asset.uri,
           name: asset.fileName || "Camera-photo.jpg",
@@ -501,6 +665,7 @@ export default function TaskRemarkScreen() {
 
   const pickGallery = async () => {
     setAttachmentPickerVisible(false);
+    if (isAttachmentBlocked) return;
 
     try {
       const result = await ImagePicker.launchImageLibraryAsync({
@@ -510,7 +675,6 @@ export default function TaskRemarkScreen() {
 
       if (!result.canceled && result.assets[0]) {
         const asset = result.assets[0];
-
         selectAttachment({
           uri: asset.uri,
           name: asset.fileName || "Gallery-photo.jpg",
@@ -526,25 +690,14 @@ export default function TaskRemarkScreen() {
 
   const pickDocument = async () => {
     setAttachmentPickerVisible(false);
+    if (isAttachmentBlocked) return;
 
     try {
-      // Use Expo's native picker on Android and iOS.
       if (Platform.OS !== "web") {
-        const result = await File.pickFileAsync({
-          mimeTypes: "*/*",
-        });
+        const result = await File.pickFileAsync({ mimeTypes: "*/*" });
 
         if (!result.canceled) {
           const file = result.result;
-
-          console.log("NATIVE FILE PICKER:", {
-            uri: file.uri,
-            name: file.name,
-            mimeType: file.type,
-            size: file.size,
-            exists: file.exists,
-          });
-
           selectAttachment({
             uri: file.uri,
             name: file.name,
@@ -553,11 +706,9 @@ export default function TaskRemarkScreen() {
             isImage: file.type.startsWith("image/") || isTaskImage(file.name),
           });
         }
-
         return;
       }
 
-      // Keep DocumentPicker for web.
       const result = await DocumentPicker.getDocumentAsync({
         type: "*/*",
         copyToCacheDirectory: true,
@@ -566,7 +717,6 @@ export default function TaskRemarkScreen() {
 
       if (!result.canceled && result.assets[0]) {
         const asset = result.assets[0];
-
         selectAttachment({
           uri: asset.uri,
           name: asset.name,
@@ -576,8 +726,7 @@ export default function TaskRemarkScreen() {
             asset.mimeType?.startsWith("image/") || isTaskImage(asset.name),
         });
       }
-    } catch (error) {
-      console.log("FILE PICKER ERROR:", error);
+    } catch {
       Alert.alert("File error", "Unable to select this file.");
     }
   };
@@ -585,7 +734,6 @@ export default function TaskRemarkScreen() {
   const openTaskAttachment = async (path: string) => {
     try {
       const url = resolveBackendFileUrl(path);
-
       if (!url) {
         throw new Error("Attachment URL is unavailable.");
       }
@@ -596,29 +744,28 @@ export default function TaskRemarkScreen() {
       }
 
       let fileName = path.split(/[?#]/)[0]?.split("/").pop() || "attachment";
-
       try {
         fileName = decodeURIComponent(fileName);
       } catch {}
 
       const safeName =
         fileName.replace(/[<>:"/\\|?*\u0000-\u001F]/g, "_") || "attachment";
-
       const cacheDirectory = FileSystem.cacheDirectory;
-
       if (!cacheDirectory) {
         throw new Error("Temporary file storage is unavailable.");
       }
 
       const destination = `${cacheDirectory}${Date.now()}-${safeName}`;
-
       const download = await apiDownloadWithAuth(
         url,
         destination,
         accessToken ?? null,
+        "*/*",
+        { noStore: true },
       );
 
       if (download.status < 200 || download.status >= 300) {
+        await FileSystem.deleteAsync(download.uri, { idempotent: true }).catch(() => undefined);
         throw new Error(`Download failed: HTTP ${download.status}`);
       }
 
@@ -626,13 +773,11 @@ export default function TaskRemarkScreen() {
 
       if (Platform.OS === "android") {
         const contentUri = await FileSystem.getContentUriAsync(download.uri);
-
         await IntentLauncher.startActivityAsync("android.intent.action.VIEW", {
           data: contentUri,
           type: mimeType,
           flags: 1,
         });
-
         return;
       }
 
@@ -651,29 +796,29 @@ export default function TaskRemarkScreen() {
       );
     }
   };
+
   const handleBack = () => {
     if (router.canGoBack()) router.back();
     else router.replace("/tasks");
   };
 
+  const suspension = communicationStatus?.suspension;
+  const suspensionExpiryLabel = formatExpiryTimestamp(suspension?.expiresAt);
+  const taskLabel = task?.taskCode?.trim()
+    ? `${task.taskCode.trim()} · ${taskTitle}`
+    : taskTitle;
+
   return (
-    <>
-      <Stack.Screen
-        options={{
-          headerShown: false,
-          contentStyle: {
-            backgroundColor: colors.background,
-          },
-        }}
-      />
-      <SafeAreaView style={styles.safeArea} edges={["top", "left", "right"]}>
+    <SafeAreaView style={styles.safeArea} edges={["top", "left", "right"]}>
         <View style={styles.header}>
-          <Pressable onPress={handleBack} style={styles.backButton}>
+          <Pressable onPress={handleBack} style={styles.backButton} accessibilityRole="button" accessibilityLabel="Go back">
             <Ionicons name="arrow-back" size={21} color={colors.textPrimary} />
           </Pressable>
 
           <View style={{ flex: 1, minWidth: 0 }}>
-            <Text style={styles.title} numberOfLines={1}>Task Remark</Text>
+            <Text style={styles.title} numberOfLines={1}>
+              Task Remark
+            </Text>
             <Text style={styles.subtitle} numberOfLines={1}>
               {task?.taskCode || "Task conversation"} · {task?.taskName || ""}
             </Text>
@@ -683,13 +828,14 @@ export default function TaskRemarkScreen() {
             <Pressable
               onPress={() => {
                 statusMutation.reset();
+                combinedStatusMutation.reset();
                 setStatusPickerVisible(true);
               }}
               style={[
                 styles.headerStatusButton,
                 { backgroundColor: statusVisual.background },
               ]}
-              disabled={statusMutation.isPending}
+              disabled={statusMutation.isPending || combinedStatusMutation.isPending}
               accessibilityRole="button"
               accessibilityLabel={`Update task status. Current status ${getTaskStatusLabel(currentStatus)}`}
             >
@@ -699,29 +845,24 @@ export default function TaskRemarkScreen() {
                   { backgroundColor: statusVisual.color },
                 ]}
               />
-
               <Text
                 style={[styles.headerStatusText, { color: statusVisual.color }]}
                 numberOfLines={1}
               >
                 {getTaskStatusLabel(currentStatus)}
               </Text>
-
-              <Ionicons
-                name="chevron-down"
-                size={14}
-                color={statusVisual.color}
-              />
+              <Ionicons name="chevron-down" size={14} color={statusVisual.color} />
             </Pressable>
           ) : null}
-          {task && employeeId != null ? (
+
+          {task && scopedAccountId != null ? (
             <Pressable
-              onPress={openTaskChatActions}
+              onPress={() => setHeaderMenuVisible(true)}
               style={styles.headerActionsButton}
               accessibilityRole="button"
-              accessibilityLabel="Task Remark safety actions"
+              accessibilityLabel="Task options and participants"
             >
-              <Ionicons name="ellipsis-vertical" size={22} color={colors.textPrimary} />
+              <Ionicons name="ellipsis-vertical" size={21} color={colors.textPrimary} />
             </Pressable>
           ) : null}
         </View>
@@ -742,13 +883,41 @@ export default function TaskRemarkScreen() {
               keyExtractor={(item) => String(item.id)}
               contentContainerStyle={styles.messageList}
               keyboardShouldPersistTaps="handled"
-              maintainVisibleContentPosition={{ minIndexForVisible: 1 }}
-              ListHeaderComponent={<CursorListFooter
-                hasMore={canLoadHistory}
-                loading={history.isLoading || history.isFetchingNextPage}
-                failed={history.isError}
-                onLoadMore={loadHistory}
-              />}
+              initialNumToRender={20}
+              maintainVisibleContentPosition={
+                historyCursor ? { minIndexForVisible: 1 } : undefined
+              }
+              onScrollBeginDrag={() => {
+                userInteractedWithScrollRef.current = true;
+              }}
+              onScroll={handleListScroll}
+              scrollEventThrottle={100}
+              onContentSizeChange={() => {
+                if (
+                  shouldStickToBottomRef.current &&
+                  messages.length > 0 &&
+                  !historyCursor
+                ) {
+                  listRef.current?.scrollToEnd({ animated: false });
+                }
+              }}
+              onLayout={() => {
+                if (
+                  shouldStickToBottomRef.current &&
+                  messages.length > 0 &&
+                  !historyCursor
+                ) {
+                  listRef.current?.scrollToEnd({ animated: false });
+                }
+              }}
+              ListHeaderComponent={
+                <CursorListFooter
+                  hasMore={canLoadHistory}
+                  loading={history.isLoading || history.isFetchingNextPage}
+                  failed={history.isError}
+                  onLoadMore={loadHistory}
+                />
+              }
               refreshing={isPullRefreshing}
               onRefresh={() => void handlePullToRefresh()}
               ListEmptyComponent={
@@ -763,70 +932,133 @@ export default function TaskRemarkScreen() {
                 )
               }
               renderItem={({ item }) => {
+                const msgEmployeeId =
+                  item.employeeID ??
+                  item.employeeId ??
+                  item.senderEmployeeId ??
+                  item.senderEmployeeID;
+                const msgUserId =
+                  item.userID ??
+                  item.userId ??
+                  item.senderUserId ??
+                  item.senderUserID;
                 const isMine =
-                  (item.employeeID != null &&
-                    item.employeeID === user?.employee?.id) ||
-                  (item.userID != null && item.userID === user?.id);
+                  (msgEmployeeId != null && msgEmployeeId === employeeId) ||
+                  (msgUserId != null && msgUserId === user?.id);
+                const isModerated = isModeratedTaskChatMessage(item);
+                const isReportable =
+                  Boolean(user) && isTaskChatMessageReportable(item, user!, task);
+                const senderDisplay =
+                  item.senderName?.trim() || "Task participant";
+                const messagePreview =
+                  item.message?.trim() ||
+                  (item.attachmentUrl ? "Attachment" : "Message");
+                const openMessageMenu = () => {
+                  setMessageMenu({
+                    message: item,
+                    senderName: senderDisplay,
+                    messagePreview,
+                  });
+                };
 
                 return (
                   <View
                     style={[styles.messageRow, isMine && styles.myMessageRow]}
                   >
-                    <View
-                      style={[
+                    <Pressable
+                      onLongPress={isReportable ? openMessageMenu : undefined}
+                      delayLongPress={300}
+                      accessibilityHint={
+                        isReportable
+                          ? "Press and hold for message actions"
+                          : undefined
+                      }
+                      style={({ pressed }) => [
                         styles.bubble,
-                        isMine && !item.attachmentUrl ? styles.myBubble : styles.otherBubble,
-                        item.attachmentUrl && styles.attachmentBubble,
+                        isMine && !item.attachmentUrl && !isModerated
+                          ? styles.myBubble
+                          : styles.otherBubble,
+                        item.attachmentUrl && !isModerated && styles.attachmentBubble,
+                        isModerated && styles.moderatedBubble,
+                        isReportable && pressed && styles.bubblePressed,
                       ]}
                     >
-                      <Text style={[styles.sender, item.attachmentUrl && { color: colors.textSecondary }]}>
-                        {item.senderName?.trim() || "Task participant"}
+                      <Text
+                        style={[
+                          styles.sender,
+                          item.attachmentUrl && !isModerated && { color: colors.textSecondary },
+                          isModerated && { color: colors.textMuted },
+                        ]}
+                        numberOfLines={1}
+                      >
+                        {senderDisplay}
                       </Text>
-                      {item.message &&
-                      !(
-                        item.attachmentUrl &&
-                        /^(?:📷\s*Photo|📎\s*.+)$/u.test(item.message.trim())
-                      ) ? (
-                        <Text style={styles.message}>{item.message}</Text>
-                      ) : null}
-                      {item.attachmentUrl ? (
-                        <Pressable
-                          onPress={() =>
-                            void openTaskAttachment(item.attachmentUrl!)
-                          }
-                          style={styles.messageAttachment}
-                        >
-                          {isTaskImage(item.attachmentUrl) ? (
-                            <ChatImagePreview uri={resolveBackendFileUrl(item.attachmentUrl)} />
-                          ) : (
-                            <View style={styles.messageFileRow}>
-                              <Ionicons
-                                name="document-text-outline"
-                                size={30}
-                                color={colors.textSecondary}
-                              />
-                              <View style={{ flex: 1 }}>
-                                <Text
-                                  style={styles.fileAttachmentTitle}
-                                  numberOfLines={1}
-                                >
-                                  {item.attachmentUrl
-                                    .split("/")
-                                    .pop()
-                                    ?.split("?")[0] || "Attachment"}
-                                </Text>
-                              </View>
-                              <Ionicons
-                                name="open-outline"
-                                color={colors.textSecondary}
-                                size={18}
-                              />
-                            </View>
-                          )}
-                        </Pressable>
-                      ) : null}
+
+                      {isModerated ? (
+                        <View style={styles.moderatedNoticeRow}>
+                          <Ionicons
+                            name="eye-off-outline"
+                            size={15}
+                            color={colors.textMuted}
+                          />
+                          <Text style={styles.moderatedMessage}>
+                            {item.message}
+                          </Text>
+                        </View>
+                      ) : (
+                        <>
+                          {item.message &&
+                          !(
+                            item.attachmentUrl &&
+                            /^(?:📷\s*Photo|📎\s*.+)$/u.test(item.message.trim())
+                          ) ? (
+                            <Text style={styles.message}>{item.message}</Text>
+                          ) : null}
+                          {item.attachmentUrl ? (
+                            <Pressable
+                              onPress={() =>
+                                void openTaskAttachment(item.attachmentUrl!)
+                              }
+                              onLongPress={isReportable ? openMessageMenu : undefined}
+                              delayLongPress={300}
+                              style={styles.messageAttachment}
+                            >
+                              {isTaskImage(item.attachmentUrl) ? (
+                                <ChatImagePreview
+                                  uri={resolveBackendFileUrl(item.attachmentUrl)}
+                                  moderated={isModerated}
+                                />
+                              ) : (
+                                <View style={styles.messageFileRow}>
+                                  <Ionicons
+                                    name="document-text-outline"
+                                    size={30}
+                                    color={colors.textSecondary}
+                                  />
+                                  <View style={{ flex: 1 }}>
+                                    <Text
+                                      style={styles.fileAttachmentTitle}
+                                      numberOfLines={1}
+                                    >
+                                      {item.attachmentUrl
+                                        .split("/")
+                                        .pop()
+                                        ?.split("?")[0] || "Attachment"}
+                                    </Text>
+                                  </View>
+                                  <Ionicons
+                                    name="open-outline"
+                                    color={colors.textSecondary}
+                                    size={18}
+                                  />
+                                </View>
+                              )}
+                            </Pressable>
+                          ) : null}
+                        </>
+                      )}
+
                       <Text style={styles.time}>
-                        {" "}
                         {new Date(item.createdAt).toLocaleString(undefined, {
                           day: "numeric",
                           month: "short",
@@ -834,23 +1066,53 @@ export default function TaskRemarkScreen() {
                           minute: "2-digit",
                         })}
                       </Text>
-                    </View>
+                    </Pressable>
                   </View>
                 );
               }}
             />
 
-            {chatsQuery.isError && messages.length > 0 && (
+            {chatsQuery.isError && messages.length > 0 ? (
               <Text style={styles.info}>Unable to refresh messages.</Text>
-            )}
+            ) : null}
 
-            {sendMutation.isError && (
-              <Text style={styles.info}>
-                {sendMutation.error instanceof Error
-                  ? sendMutation.error.message
-                  : "Message could not be sent."}
-              </Text>
-            )}
+            {isMessagingBlocked ? (
+              <View style={styles.suspensionBanner} accessibilityRole="alert">
+                <View style={styles.suspensionBannerHeader}>
+                  <Ionicons name="ban-outline" size={18} color={colors.danger} />
+                  <Text style={styles.suspensionBannerTitle}>
+                    {isSuspended
+                      ? "Task Communication Temporarily Suspended"
+                      : "Messaging Unavailable in This Task"}
+                  </Text>
+                </View>
+                {isSuspended ? (
+                  <>
+                    <Text style={styles.suspensionBannerDetail}>
+                      {suspension?.durationMinutes
+                        ? `Duration: ${suspension.durationMinutes} min`
+                        : "Sending remarks and uploading attachments are paused."}
+                      {suspensionExpiryLabel ? ` · Expires ${suspensionExpiryLabel}` : ""}
+                    </Text>
+                    <Text style={styles.suspensionCountdown}>
+                      {isVerifyingRecovery
+                        ? "00:00 · Verifying restored access..."
+                        : `Time remaining: ${formattedCountdown}`}
+                    </Text>
+                  </>
+                ) : (
+                  <Text style={styles.suspensionBannerDetail}>
+                    You can still read messages, open permitted attachments, and submit reports.
+                  </Text>
+                )}
+              </View>
+            ) : null}
+
+            {sendErrorMessage ? (
+              <View style={styles.sendErrorBanner} accessibilityRole="alert">
+                <Text style={styles.sendErrorText}>{sendErrorMessage}</Text>
+              </View>
+            ) : null}
 
             {pendingAttachment ? (
               <View style={styles.pendingAttachment}>
@@ -878,10 +1140,7 @@ export default function TaskRemarkScreen() {
                   </Text>
                 </View>
 
-                <Pressable
-                  onPress={() => setPendingAttachment(null)}
-                  hitSlop={10}
-                >
+                <Pressable onPress={() => setPendingAttachment(null)} hitSlop={10}>
                   <Ionicons
                     name="close-circle"
                     size={22}
@@ -894,10 +1153,16 @@ export default function TaskRemarkScreen() {
             <View style={styles.composer}>
               <Pressable
                 onPress={() => setAttachmentPickerVisible(true)}
-                disabled={sendMutation.isPending}
-                style={styles.attachButton}
+                disabled={sendMutation.isPending || isAttachmentBlocked}
+                style={[
+                  styles.attachButton,
+                  (sendMutation.isPending || isAttachmentBlocked) && styles.disabled,
+                ]}
                 accessibilityLabel="Add attachment"
                 accessibilityRole="button"
+                accessibilityState={{
+                  disabled: sendMutation.isPending || isAttachmentBlocked,
+                }}
               >
                 <Ionicons name="attach" size={23} color={colors.primary} />
               </Pressable>
@@ -905,9 +1170,14 @@ export default function TaskRemarkScreen() {
               <TextInput
                 value={draft}
                 onChangeText={setDraft}
-                placeholder="Write a message..."
+                editable={!isMessagingBlocked}
+                placeholder={
+                  isMessagingBlocked
+                    ? "Messaging suspended for this task"
+                    : "Write a message..."
+                }
                 placeholderTextColor={colors.textMuted}
-                style={styles.input}
+                style={[styles.input, isMessagingBlocked && styles.disabled]}
                 multiline
                 maxLength={2000}
               />
@@ -915,15 +1185,25 @@ export default function TaskRemarkScreen() {
               <Pressable
                 onPress={() => sendMutation.mutate()}
                 disabled={
+                  isMessagingBlocked ||
                   (!draft.trim() && !pendingAttachment) ||
                   sendMutation.isPending
                 }
                 style={[
                   styles.sendButton,
-                  ((!draft.trim() && !pendingAttachment) ||
+                  (isMessagingBlocked ||
+                    (!draft.trim() && !pendingAttachment) ||
                     sendMutation.isPending) &&
                     styles.disabled,
                 ]}
+                accessibilityRole="button"
+                accessibilityLabel="Send message"
+                accessibilityState={{
+                  disabled:
+                    isMessagingBlocked ||
+                    (!draft.trim() && !pendingAttachment) ||
+                    sendMutation.isPending,
+                }}
               >
                 {sendMutation.isPending ? (
                   <ActivityIndicator color={colors.white} size="small" />
@@ -935,6 +1215,7 @@ export default function TaskRemarkScreen() {
           </KeyboardAvoidingView>
         )}
 
+        {/* Attachment picker modal */}
         <Modal
           visible={attachmentPickerVisible}
           transparent
@@ -950,7 +1231,6 @@ export default function TaskRemarkScreen() {
             <View style={styles.attachmentModalCard}>
               <View style={styles.attachmentModalHeader}>
                 <Text style={styles.statusModalTitle}>Add attachment</Text>
-
                 <Pressable
                   onPress={() => setAttachmentPickerVisible(false)}
                   hitSlop={10}
@@ -961,21 +1241,9 @@ export default function TaskRemarkScreen() {
 
               <View style={styles.attachmentOptions}>
                 {[
-                  {
-                    label: "Camera",
-                    icon: "camera-outline",
-                    action: pickCamera,
-                  },
-                  {
-                    label: "Gallery",
-                    icon: "images-outline",
-                    action: pickGallery,
-                  },
-                  {
-                    label: "Files",
-                    icon: "folder-open-outline",
-                    action: pickDocument,
-                  },
+                  { label: "Camera", icon: "camera-outline", action: pickCamera },
+                  { label: "Gallery", icon: "images-outline", action: pickGallery },
+                  { label: "Files", icon: "folder-open-outline", action: pickDocument },
                 ].map((option) => (
                   <Pressable
                     key={option.label}
@@ -984,14 +1252,12 @@ export default function TaskRemarkScreen() {
                   >
                     <View style={styles.attachmentOptionIcon}>
                       <Ionicons
-                        name={option.icon as any}
+                        name={option.icon as keyof typeof Ionicons.glyphMap}
                         size={25}
                         color={colors.primary}
                       />
                     </View>
-                    <Text style={styles.attachmentOptionText}>
-                      {option.label}
-                    </Text>
+                    <Text style={styles.attachmentOptionText}>{option.label}</Text>
                   </Pressable>
                 ))}
               </View>
@@ -1003,6 +1269,7 @@ export default function TaskRemarkScreen() {
           </View>
         </Modal>
 
+        {/* Status update modal (status-only stays enabled during suspension; combined remark+status disabled during suspension) */}
         <Modal
           visible={statusPickerVisible}
           transparent
@@ -1018,7 +1285,6 @@ export default function TaskRemarkScreen() {
             <View style={styles.statusModalCard}>
               <View style={styles.statusModalHeader}>
                 <Text style={styles.statusModalTitle}>Update task status</Text>
-
                 <Pressable
                   onPress={() => setStatusPickerVisible(false)}
                   hitSlop={10}
@@ -1028,38 +1294,86 @@ export default function TaskRemarkScreen() {
               </View>
               {(() => {
                 const nextStatus = getNextTaskStatus(currentStatus);
+                const isStatusBusy =
+                  statusMutation.isPending || combinedStatusMutation.isPending;
 
                 return nextStatus ? (
-                  <Pressable
-                    disabled={statusMutation.isPending}
-                    onPress={() => statusMutation.mutate(nextStatus)}
-                    style={[
-                      styles.statusOption,
-                      styles.statusOptionSelected,
-                      statusMutation.isPending && styles.disabled,
-                    ]}
-                  >
-                    <Text style={styles.statusOptionTextSelected}>
-                      {getTaskStatusLabel(nextStatus)}
-                    </Text>
+                  <View style={{ gap: 10 }}>
+                    <Pressable
+                      disabled={isStatusBusy}
+                      onPress={() => statusMutation.mutate(nextStatus)}
+                      style={[
+                        styles.statusOption,
+                        styles.statusOptionSelected,
+                        isStatusBusy && styles.disabled,
+                      ]}
+                      accessibilityRole="button"
+                    >
+                      <Text style={styles.statusOptionTextSelected}>
+                        Update status to {getTaskStatusLabel(nextStatus)}
+                      </Text>
+                      <Ionicons
+                        name="arrow-forward-circle"
+                        size={21}
+                        color={colors.primary}
+                      />
+                    </Pressable>
 
-                    <Ionicons
-                      name="arrow-forward-circle"
-                      size={21}
-                      color={colors.primary}
-                    />
-                  </Pressable>
+                    <View style={styles.combinedStatusSection}>
+                      <Text style={styles.combinedLabel}>
+                        Or update status with a remark
+                      </Text>
+                      <TextInput
+                        value={statusRemarkDraft}
+                        onChangeText={setStatusRemarkDraft}
+                        editable={!isMessagingBlocked && !isStatusBusy}
+                        placeholder={
+                          isMessagingBlocked
+                            ? "Disabled while task messaging is suspended"
+                            : "Add remark (optional)..."
+                        }
+                        placeholderTextColor={colors.textMuted}
+                        maxLength={2000}
+                        style={[
+                          styles.combinedInput,
+                          isMessagingBlocked && styles.disabled,
+                        ]}
+                      />
+                      <Pressable
+                        disabled={
+                          isMessagingBlocked ||
+                          isStatusBusy ||
+                          !statusRemarkDraft.trim()
+                        }
+                        onPress={() =>
+                          combinedStatusMutation.mutate({
+                            status: nextStatus,
+                            expectedStatus: getTaskStatusLabel(currentStatus),
+                            message: statusRemarkDraft.trim(),
+                          })
+                        }
+                        style={[
+                          styles.combinedSubmitButton,
+                          (isMessagingBlocked ||
+                            isStatusBusy ||
+                            !statusRemarkDraft.trim()) &&
+                            styles.disabled,
+                        ]}
+                        accessibilityRole="button"
+                      >
+                        <Text style={styles.combinedSubmitText}>
+                          Update Status & Send Remark
+                        </Text>
+                      </Pressable>
+                    </View>
+                  </View>
                 ) : (
-                  <Text style={styles.statusError}>
-                    No next status available.
-                  </Text>
+                  <Text style={styles.statusError}>No next status available.</Text>
                 );
               })()}
-              {statusMutation.isPending ? (
-                <ActivityIndicator
-                  color={colors.primary}
-                  style={{ marginTop: 10 }}
-                />
+
+              {statusMutation.isPending || combinedStatusMutation.isPending ? (
+                <ActivityIndicator color={colors.primary} style={{ marginTop: 10 }} />
               ) : null}
 
               {statusMutation.isError ? (
@@ -1069,16 +1383,209 @@ export default function TaskRemarkScreen() {
                     : "Unable to update task status."}
                 </Text>
               ) : null}
+
+              {combinedStatusMutation.isError ? (
+                <Text style={styles.statusError}>
+                  {handleTaskSuspendedError(combinedStatusMutation.error)}
+                </Text>
+              ) : null}
             </View>
           </View>
         </Modal>
-        <MessagingSafetyDialog
-          overlay={safetyOverlay}
-          onClose={closeParticipantSafety}
-          allowBlock={false}
+
+        {/* Long-press message action menu (Report Message / Report User) */}
+        <Modal
+          visible={messageMenu !== null}
+          transparent
+          animationType="fade"
+          onRequestClose={() => setMessageMenu(null)}
+        >
+          <View style={styles.menuModalOverlay}>
+            <Pressable
+              style={StyleSheet.absoluteFill}
+              onPress={() => setMessageMenu(null)}
+              accessible={false}
+            />
+            <View style={styles.menuModalCard} accessibilityViewIsModal>
+              <Text style={styles.menuModalTitle}>Message Actions</Text>
+              {messageMenu ? (
+                <Text numberOfLines={2} style={styles.menuModalSubtitle}>
+                  {messageMenu.senderName}: {messageMenu.messagePreview}
+                </Text>
+              ) : null}
+
+              <Pressable
+                accessibilityRole="button"
+                onPress={() => {
+                  if (!messageMenu || !numericTaskId) return;
+                  const chosen = messageMenu;
+                  setMessageMenu(null);
+                  setReportTarget({
+                    kind: "chat-message",
+                    chatId: chosen.message.id,
+                    taskId: numericTaskId,
+                    taskCode: task?.taskCode,
+                    taskTitle,
+                    senderName: chosen.senderName,
+                    employeeId:
+                      chosen.message.employeeID ??
+                      chosen.message.employeeId ??
+                      chosen.message.senderEmployeeId ??
+                      chosen.message.senderEmployeeID,
+                    timestamp: chosen.message.createdAt,
+                    messagePreview: chosen.messagePreview,
+                  });
+                }}
+                style={({ pressed }) => [styles.menuActionRow, pressed && styles.disabled]}
+              >
+                <View style={styles.menuIconTile}>
+                  <Ionicons name="flag-outline" size={18} color={colors.danger} />
+                </View>
+                <View style={{ flex: 1 }}>
+                  <Text style={styles.menuActionLabel}>Report Message</Text>
+                  <Text style={styles.menuActionHint}>
+                    Report this message for moderation review
+                  </Text>
+                </View>
+              </Pressable>
+
+              <Pressable
+                accessibilityRole="button"
+                onPress={() => {
+                  if (!messageMenu || !numericTaskId) return;
+                  const chosen = messageMenu;
+                  setMessageMenu(null);
+                  setReportTarget({
+                    kind: "chat-user",
+                    chatId: chosen.message.id,
+                    taskId: numericTaskId,
+                    taskCode: task?.taskCode,
+                    taskTitle,
+                    senderName: chosen.senderName,
+                    employeeId:
+                      chosen.message.employeeID ??
+                      chosen.message.employeeId ??
+                      chosen.message.senderEmployeeId ??
+                      chosen.message.senderEmployeeID,
+                    timestamp: chosen.message.createdAt,
+                    messagePreview: chosen.messagePreview,
+                  });
+                }}
+                style={({ pressed }) => [styles.menuActionRow, pressed && styles.disabled]}
+              >
+                <View style={styles.menuIconTile}>
+                  <Ionicons name="person-outline" size={18} color={colors.danger} />
+                </View>
+                <View style={{ flex: 1 }}>
+                  <Text style={styles.menuActionLabel}>Report User</Text>
+                  <Text style={styles.menuActionHint}>
+                    Report {messageMenu?.senderName ?? "this sender"}
+                  </Text>
+                </View>
+              </Pressable>
+
+              <Pressable
+                accessibilityRole="button"
+                onPress={() => setMessageMenu(null)}
+                style={styles.menuCancelButton}
+              >
+                <Text style={styles.menuCancelText}>Cancel</Text>
+              </Pressable>
+            </View>
+          </View>
+        </Modal>
+
+        {/* Header three-dot menu (Task Participants / My Task Reports) */}
+        <Modal
+          visible={headerMenuVisible}
+          transparent
+          animationType="fade"
+          onRequestClose={() => setHeaderMenuVisible(false)}
+        >
+          <View style={styles.menuModalOverlay}>
+            <Pressable
+              style={StyleSheet.absoluteFill}
+              onPress={() => setHeaderMenuVisible(false)}
+              accessible={false}
+            />
+            <View style={styles.menuModalCard} accessibilityViewIsModal>
+              <Text style={styles.menuModalTitle}>Task Actions</Text>
+
+              <Pressable
+                accessibilityRole="button"
+                onPress={() => {
+                  setHeaderMenuVisible(false);
+                  setParticipantsModalVisible(true);
+                }}
+                style={({ pressed }) => [styles.menuActionRow, pressed && styles.disabled]}
+              >
+                <View style={styles.menuPrimaryTile}>
+                  <Ionicons name="people-outline" size={18} color={colors.primary} />
+                </View>
+                <View style={{ flex: 1 }}>
+                  <Text style={styles.menuActionLabel}>Task Participants</Text>
+                  <Text style={styles.menuActionHint}>
+                    View participants or report a user without a message
+                  </Text>
+                </View>
+              </Pressable>
+
+              <Pressable
+                accessibilityRole="button"
+                onPress={() => {
+                  setHeaderMenuVisible(false);
+                  router.push("/my-task-reports");
+                }}
+                style={({ pressed }) => [styles.menuActionRow, pressed && styles.disabled]}
+              >
+                <View style={styles.menuPrimaryTile}>
+                  <Ionicons name="document-text-outline" size={18} color={colors.primary} />
+                </View>
+                <View style={{ flex: 1 }}>
+                  <Text style={styles.menuActionLabel}>My Task Reports</Text>
+                  <Text style={styles.menuActionHint}>
+                    Check the status of reports you submitted
+                  </Text>
+                </View>
+              </Pressable>
+
+              <Pressable
+                accessibilityRole="button"
+                onPress={() => setHeaderMenuVisible(false)}
+                style={styles.menuCancelButton}
+              >
+                <Text style={styles.menuCancelText}>Cancel</Text>
+              </Pressable>
+            </View>
+          </View>
+        </Modal>
+
+        <TaskParticipantsModal
+          visible={participantsModalVisible}
+          taskLabel={taskLabel}
+          participants={participants}
+          onClose={() => setParticipantsModalVisible(false)}
+          onReportParticipant={(participant) => {
+            if (!numericTaskId) return;
+            setParticipantsModalVisible(false);
+            setReportTarget({
+              kind: "task-participant",
+              taskId: numericTaskId,
+              taskCode: task?.taskCode,
+              taskTitle,
+              employeeId: participant.employeeId,
+              participantName: participant.name,
+              participantRole: participant.roleLabel,
+            });
+          }}
+        />
+
+        <TaskReportDialog
+          target={reportTarget}
+          onClose={() => setReportTarget(null)}
+          onViewMyReports={() => router.push("/my-task-reports")}
         />
       </SafeAreaView>
-    </>
   );
 }
 
@@ -1091,15 +1598,16 @@ function createStyles(colors: ReturnType<typeof useTheme>["colors"]) {
     header: {
       flexDirection: "row",
       alignItems: "center",
-      gap: 13,
-      padding: 18,
+      gap: 11,
+      paddingHorizontal: 16,
+      paddingVertical: 14,
       borderBottomWidth: 1,
       borderBottomColor: colors.border,
       backgroundColor: colors.background,
     },
     headerActionsButton: {
-      width: 44,
-      height: 44,
+      width: 42,
+      height: 42,
       alignItems: "center",
       justifyContent: "center",
       borderRadius: 13,
@@ -1107,12 +1615,12 @@ function createStyles(colors: ReturnType<typeof useTheme>["colors"]) {
     },
     headerStatusButton: {
       maxWidth: 120,
-      minHeight: 40,
+      minHeight: 38,
       flexDirection: "row",
       alignItems: "center",
       justifyContent: "center",
-      gap: 6,
-      paddingHorizontal: 12,
+      gap: 5,
+      paddingHorizontal: 10,
       borderRadius: 11,
       backgroundColor: colors.primaryLight,
     },
@@ -1136,12 +1644,12 @@ function createStyles(colors: ReturnType<typeof useTheme>["colors"]) {
       backgroundColor: colors.surfaceSecondary,
     },
     title: {
-      fontSize: 19,
+      fontSize: 18,
       fontWeight: "800",
       color: colors.textPrimary,
     },
     subtitle: {
-      marginTop: 3,
+      marginTop: 2,
       fontSize: 11,
       color: colors.textSecondary,
     },
@@ -1159,6 +1667,7 @@ function createStyles(colors: ReturnType<typeof useTheme>["colors"]) {
     },
     bubble: {
       maxWidth: "85%",
+      minWidth: 150,
       padding: 12,
       borderRadius: 15,
       gap: 5,
@@ -1171,7 +1680,14 @@ function createStyles(colors: ReturnType<typeof useTheme>["colors"]) {
       borderWidth: 1,
       borderColor: colors.border,
     },
-
+    moderatedBubble: {
+      backgroundColor: colors.surfaceSecondary,
+      borderWidth: 1,
+      borderColor: colors.border,
+    },
+    bubblePressed: {
+      opacity: 0.85,
+    },
     sender: {
       fontSize: 11,
       fontWeight: "800",
@@ -1181,6 +1697,18 @@ function createStyles(colors: ReturnType<typeof useTheme>["colors"]) {
       fontSize: 13,
       lineHeight: 20,
       color: colors.textPrimary,
+    },
+    moderatedNoticeRow: {
+      flexDirection: "row",
+      alignItems: "center",
+      gap: 6,
+      paddingVertical: 2,
+    },
+    moderatedMessage: {
+      flex: 1,
+      fontSize: 12,
+      fontStyle: "italic",
+      color: colors.textMuted,
     },
     time: {
       fontSize: 10,
@@ -1192,6 +1720,50 @@ function createStyles(colors: ReturnType<typeof useTheme>["colors"]) {
       textAlign: "center",
       fontSize: 12,
       color: colors.textSecondary,
+    },
+    suspensionBanner: {
+      marginHorizontal: 12,
+      marginBottom: 8,
+      padding: 12,
+      borderRadius: 14,
+      backgroundColor: colors.dangerBackground,
+      borderWidth: 1,
+      borderColor: colors.danger,
+      gap: 3,
+    },
+    suspensionBannerHeader: {
+      flexDirection: "row",
+      alignItems: "center",
+      gap: 6,
+    },
+    suspensionBannerTitle: {
+      flex: 1,
+      fontSize: 13,
+      fontWeight: "800",
+      color: colors.danger,
+    },
+    suspensionBannerDetail: {
+      fontSize: 12,
+      color: colors.textPrimary,
+    },
+    suspensionCountdown: {
+      fontSize: 12,
+      fontWeight: "800",
+      color: colors.danger,
+    },
+    sendErrorBanner: {
+      marginHorizontal: 12,
+      marginBottom: 6,
+      paddingHorizontal: 12,
+      paddingVertical: 8,
+      borderRadius: 10,
+      backgroundColor: colors.dangerBackground,
+    },
+    sendErrorText: {
+      fontSize: 12,
+      fontWeight: "600",
+      color: colors.danger,
+      textAlign: "center",
     },
     attachmentModalOverlay: {
       flex: 1,
@@ -1275,7 +1847,7 @@ function createStyles(colors: ReturnType<typeof useTheme>["colors"]) {
     },
     attachmentBubble: {
       borderWidth: StyleSheet.hairlineWidth,
-      padding: 5,
+      padding: 8,
     },
     messageAttachment: {
       marginTop: 5,
@@ -1300,7 +1872,7 @@ function createStyles(colors: ReturnType<typeof useTheme>["colors"]) {
     },
     statusModalCard: {
       width: "100%",
-      maxWidth: 380,
+      maxWidth: 390,
       padding: 18,
       borderRadius: 18,
       borderWidth: 1,
@@ -1324,7 +1896,6 @@ function createStyles(colors: ReturnType<typeof useTheme>["colors"]) {
       alignItems: "center",
       justifyContent: "space-between",
       paddingHorizontal: 12,
-      marginBottom: 7,
       borderRadius: 10,
       borderWidth: 1,
       borderColor: colors.border,
@@ -1334,19 +1905,126 @@ function createStyles(colors: ReturnType<typeof useTheme>["colors"]) {
       borderColor: colors.primary,
       backgroundColor: colors.primaryLight,
     },
-    statusOptionText: {
-      fontSize: 13,
-      fontWeight: "700",
-      color: colors.textPrimary,
-    },
     statusOptionTextSelected: {
       color: colors.primary,
+      fontSize: 13,
+      fontWeight: "700",
+    },
+    combinedStatusSection: {
+      gap: 8,
+      paddingTop: 10,
+      borderTopWidth: StyleSheet.hairlineWidth,
+      borderTopColor: colors.border,
+    },
+    combinedLabel: {
+      fontSize: 12,
+      fontWeight: "700",
+      color: colors.textSecondary,
+    },
+    combinedInput: {
+      minHeight: 42,
+      borderRadius: 10,
+      paddingHorizontal: 12,
+      paddingVertical: 8,
+      backgroundColor: colors.surfaceSecondary,
+      color: colors.textPrimary,
+      fontSize: 13,
+    },
+    combinedSubmitButton: {
+      minHeight: 42,
+      borderRadius: 10,
+      alignItems: "center",
+      justifyContent: "center",
+      backgroundColor: colors.primary,
+    },
+    combinedSubmitText: {
+      fontSize: 12,
+      fontWeight: "800",
+      color: colors.white,
     },
     statusError: {
       marginTop: 10,
       fontSize: 12,
       textAlign: "center",
+      color: colors.danger,
+    },
+    menuModalOverlay: {
+      flex: 1,
+      justifyContent: "center",
+      alignItems: "center",
+      padding: 20,
+      backgroundColor: "rgba(0,0,0,0.48)",
+    },
+    menuModalCard: {
+      width: "100%",
+      maxWidth: 380,
+      borderRadius: 20,
+      padding: 16,
+      backgroundColor: colors.dialogSurface,
+      borderWidth: 1,
+      borderColor: colors.border,
+      gap: 10,
+    },
+    menuModalTitle: {
+      fontSize: 17,
+      fontWeight: "800",
+      color: colors.textPrimary,
+    },
+    menuModalSubtitle: {
+      fontSize: 12,
       color: colors.textSecondary,
+      backgroundColor: colors.surfaceSecondary,
+      padding: 9,
+      borderRadius: 10,
+    },
+    menuActionRow: {
+      flexDirection: "row",
+      alignItems: "center",
+      gap: 12,
+      padding: 10,
+      borderRadius: 13,
+      backgroundColor: colors.surface,
+      borderWidth: StyleSheet.hairlineWidth,
+      borderColor: colors.border,
+    },
+    menuIconTile: {
+      width: 36,
+      height: 36,
+      borderRadius: 10,
+      alignItems: "center",
+      justifyContent: "center",
+      backgroundColor: colors.dangerBackground,
+    },
+    menuPrimaryTile: {
+      width: 36,
+      height: 36,
+      borderRadius: 10,
+      alignItems: "center",
+      justifyContent: "center",
+      backgroundColor: colors.primaryLight,
+    },
+    menuActionLabel: {
+      fontSize: 14,
+      fontWeight: "700",
+      color: colors.textPrimary,
+    },
+    menuActionHint: {
+      marginTop: 2,
+      fontSize: 11,
+      color: colors.textSecondary,
+    },
+    menuCancelButton: {
+      minHeight: 44,
+      borderRadius: 12,
+      alignItems: "center",
+      justifyContent: "center",
+      backgroundColor: colors.surfaceSecondary,
+      marginTop: 2,
+    },
+    menuCancelText: {
+      fontSize: 13,
+      fontWeight: "700",
+      color: colors.primary,
     },
     composer: {
       flexDirection: "row",
@@ -1386,4 +2064,3 @@ function createStyles(colors: ReturnType<typeof useTheme>["colors"]) {
     },
   });
 }
-
