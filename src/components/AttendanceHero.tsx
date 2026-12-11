@@ -26,7 +26,16 @@ import { useAuth } from "../auth/AuthProvider";
 import NetInfo from "@react-native-community/netinfo";
 
 import LiveClock from "./LiveClock";
+import { GpsConsentModal } from "./GpsConsentModal";
 import { type AttendanceSelfcare } from "../api/attendance";
+import {
+  checkGpsAttendanceConsentStatus,
+  formatGpsConsentError,
+  isPolicyNetworkError,
+  resolveEmployeePolicyIdentity,
+  submitAndVerifyGpsAttendanceConsent,
+  type PolicyDetailItem,
+} from "../api/userPolicies";
 import { useAttendanceSelfcare, useAttendanceToday, usePunchAttendance } from "../hooks/useAttendance";
 import { useTheme } from "../theme/ThemeProvider";
 
@@ -66,7 +75,20 @@ export default function AttendanceHero({
   const mobileAttendanceEnabled = selfcare?.mobileAttendanceEnabled ?? serverAttendance?.mobileAttendanceEnabled;
   const punchMutation = usePunchAttendance();
   const [isGettingLocation, setIsGettingLocation] = useState(false);
+  const [isCheckingGpsConsent, setIsCheckingGpsConsent] = useState(false);
+  const [pendingGpsConsentPolicy, setPendingGpsConsentPolicy] =
+    useState<PolicyDetailItem | null>(null);
+  const [gpsConsentError, setGpsConsentError] = useState("");
+  const [gpsConsentResetToken, setGpsConsentResetToken] = useState(0);
   const punchInProgress = useRef(false);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
   const [localAttendanceLoaded, setLocalAttendanceLoaded] = useState(false);
   const [openLocalCheckInId, setOpenLocalCheckInId] = useState<string | null>(null);
   const [latestLocalEvent, setLatestLocalEvent] =
@@ -369,6 +391,8 @@ export default function AttendanceHero({
     ? "MOBILE ATTENDANCE OFF"
     : punchMutation.isPending
       ? "PROCESSING..."
+    : isCheckingGpsConsent
+      ? "CHECKING..."
     : isGettingLocation
       ? "SAVING..."
       : isLoadingPunchState
@@ -377,14 +401,11 @@ export default function AttendanceHero({
           ? "CHECK OUT"
           : "CHECK IN";
 
-  async function handleAttendancePress() {
-    if (!punchAllowed || mobileAttendanceEnabled === false || isLoadingPunchState || punchMutation.isPending || punchInProgress.current) {
-      return;
-    }
-
-    const employeeId = user?.employee?.id;
-    if (!employeeId || !Number.isSafeInteger(employeeId) || employeeId <= 0) {
-      Alert.alert("Attendance", "Employee information is unavailable. Please sign in again.");
+  async function executeAttendancePunch(
+    employeeId: number,
+    alreadyHoldingLock = false,
+  ) {
+    if (!alreadyHoldingLock && punchInProgress.current) {
       return;
     }
 
@@ -519,6 +540,132 @@ export default function AttendanceHero({
     }
   }
 
+  async function handleAttendancePress() {
+    if (
+      !punchAllowed ||
+      mobileAttendanceEnabled === false ||
+      isLoadingPunchState ||
+      punchMutation.isPending ||
+      isCheckingGpsConsent ||
+      punchInProgress.current
+    ) {
+      return;
+    }
+
+    const employeeId = user?.employee?.id;
+    if (!employeeId || !Number.isSafeInteger(employeeId) || employeeId <= 0) {
+      Alert.alert("Attendance", "Employee information is unavailable. Please sign in again.");
+      return;
+    }
+
+    if (!captureLocation) {
+      await executeAttendancePunch(employeeId);
+      return;
+    }
+
+    if (Platform.OS === "android") {
+      const network = await NetInfo.fetch();
+      if (!network.isConnected || network.isInternetReachable === false) {
+        await executeAttendancePunch(employeeId);
+        return;
+      }
+    }
+
+    const identity = resolveEmployeePolicyIdentity(user);
+    if (!identity.ok) {
+      Alert.alert("Attendance", identity.message);
+      return;
+    }
+
+    if (!accessToken) {
+      Alert.alert("Attendance", "Your session has expired. Please sign in again.");
+      return;
+    }
+
+    punchInProgress.current = true;
+    setIsCheckingGpsConsent(true);
+
+    try {
+      const decision = await checkGpsAttendanceConsentStatus({
+        companyId: identity.companyId,
+        actorId: identity.actorId,
+        token: accessToken,
+      });
+
+      if (!mountedRef.current) return;
+
+      if (decision.status === "ACCEPTED") {
+        setIsCheckingGpsConsent(false);
+        await executeAttendancePunch(employeeId, true);
+        return;
+      }
+
+      setGpsConsentError("");
+      setPendingGpsConsentPolicy(decision.policy);
+      setIsCheckingGpsConsent(false);
+      punchInProgress.current = false;
+    } catch (consentError) {
+      if (!mountedRef.current) return;
+
+      if (Platform.OS === "android" && isPolicyNetworkError(consentError)) {
+        setIsCheckingGpsConsent(false);
+        await executeAttendancePunch(employeeId, true);
+        return;
+      }
+
+      setIsCheckingGpsConsent(false);
+      punchInProgress.current = false;
+      Alert.alert("Attendance", formatGpsConsentError(consentError));
+    }
+  }
+
+  async function handleGpsConsentAccept() {
+    if (!pendingGpsConsentPolicy) return;
+
+    const identity = resolveEmployeePolicyIdentity(user);
+    if (!identity.ok) {
+      setGpsConsentError(identity.message);
+      return;
+    }
+
+    if (!accessToken) {
+      setGpsConsentError("Your session has expired. Please sign in again.");
+      return;
+    }
+
+    setGpsConsentError("");
+    const result = await submitAndVerifyGpsAttendanceConsent({
+      policy: pendingGpsConsentPolicy,
+      actorId: identity.actorId,
+      companyId: identity.companyId,
+      token: accessToken,
+    });
+
+    if (!mountedRef.current) return;
+
+    if (result.completed) {
+      setGpsConsentError("");
+      setPendingGpsConsentPolicy(null);
+      void executeAttendancePunch(identity.actorId);
+      return;
+    }
+
+    if (result.policy) {
+      setPendingGpsConsentPolicy(result.policy);
+    }
+
+    if (result.versionChanged) {
+      setGpsConsentResetToken((value) => value + 1);
+    }
+
+    setGpsConsentError(result.errorMessage);
+  }
+
+  function handleGpsConsentCancel() {
+    setGpsConsentError("");
+    setPendingGpsConsentPolicy(null);
+  }
+
   async function handleRetry() {
     try {
       await refetch();
@@ -533,9 +680,15 @@ export default function AttendanceHero({
       : "We couldn't load today's attendance. Please try again.";
 
   const buttonDisabled =
-    !punchAllowed || mobileAttendanceEnabled === false || isLoadingPunchState || punchMutation.isPending || isGettingLocation;
+    !punchAllowed ||
+    mobileAttendanceEnabled === false ||
+    isLoadingPunchState ||
+    punchMutation.isPending ||
+    isCheckingGpsConsent ||
+    isGettingLocation;
 
   return (
+    <>
     <View style={styles.card}>
       {statusText !== "NOT MARKED" && (
         <View style={styles.statusContainer}>
@@ -689,12 +842,21 @@ export default function AttendanceHero({
         accessibilityLabel={buttonLabel}
         accessibilityState={{
           disabled: buttonDisabled,
-          busy: punchMutation.isPending || isGettingLocation,
+          busy: punchMutation.isPending || isCheckingGpsConsent || isGettingLocation,
         }}
       >
         <Text style={styles.buttonText}>{buttonLabel}</Text>
       </Pressable>
     </View>
+    <GpsConsentModal
+      visible={pendingGpsConsentPolicy !== null}
+      policy={pendingGpsConsentPolicy}
+      error={gpsConsentError}
+      versionResetToken={gpsConsentResetToken}
+      onCancel={handleGpsConsentCancel}
+      onAccept={handleGpsConsentAccept}
+    />
+    </>
   );
 }
 

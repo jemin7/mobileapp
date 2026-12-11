@@ -20,14 +20,8 @@ import {
 } from "react-native";
 import LoadingSkeleton from "../components/LoadingSkeleton";
 import ChatImagePreview from "../components/ChatImagePreview";
-import ChatMentionSuggestions from "../components/ChatMentionSuggestions";
 import MessagingSafetyDialog, { type SafetyOverlay } from "../components/MessagingSafetyDialog";
-import {
-  refreshEmployeeBlockStatus,
-  useChangeEmployeeBlock,
-  useEmployeeBlockStatus,
-  useMessagingSafety,
-} from "../hooks/useMessagingSafety";
+import { useMessagingSafety } from "../hooks/useMessagingSafety";
 import * as FileSystem from "expo-file-system/legacy";
 import * as IntentLauncher from "expo-intent-launcher";
 import * as Sharing from "expo-sharing";
@@ -257,54 +251,17 @@ export default function TaskRemarkScreen() {
   const queryClient = useQueryClient();
   const listRef = useRef<FlatList<TaskChatMessage>>(null);
   const isScreenActive = useScreenActive();
-  const { accountKey, enabled: safetyEnabled } = useMessagingSafety();
-  const changeBlock = useChangeEmployeeBlock();
-  const [safetyParticipant, setSafetyParticipant] = useState<{ id: number; name: string } | null>(null);
-  const [reportParticipant, setReportParticipant] = useState(false);
+  const { enabled: safetyEnabled } = useMessagingSafety();
   const [messageReport, setMessageReport] = useState<Extract<ReportTarget, { type: "message" }> | null>(null);
   const [participantMenu, setParticipantMenu] = useState<SafetyOverlay | null>(null);
-  const blockStatus = useEmployeeBlockStatus(messageReport?.employeeId ?? safetyParticipant?.id ?? null, isScreenActive);
 
   function closeParticipantSafety() {
     setParticipantMenu(null);
-    setSafetyParticipant(null);
-    setReportParticipant(false);
     setMessageReport(null);
   }
 
   const safetyOverlay: SafetyOverlay | null = messageReport
     ? { kind: "report", target: messageReport }
-    : safetyParticipant
-    ? reportParticipant
-      ? { kind: "report", target: { type: "user", employeeId: safetyParticipant.id, name: safetyParticipant.name } }
-      : {
-          kind: "menu",
-          presentation: "task",
-          title: safetyParticipant.name,
-          description: "Blocking applies to direct messages. Shared task messages stay visible.",
-          actions: [
-            {
-              label: "Report Employee",
-              icon: "flag-outline",
-              onPress: () => setReportParticipant(true),
-            },
-            ...(blockStatus.data && !blockStatus.isError ? [{
-              label: blockStatus.data.isBlockedByMe ? "Unblock Employee" : "Block Employee",
-              icon: blockStatus.data.isBlockedByMe ? "lock-open-outline" as const : "ban-outline" as const,
-              destructive: !blockStatus.data.isBlockedByMe,
-              disabled: changeBlock.isPending || blockStatus.isFetching,
-              onPress: () => {
-                closeParticipantSafety();
-                changeBlock.confirm(safetyParticipant.id, !blockStatus.data?.isBlockedByMe);
-              },
-            }] : [{
-              label: blockStatus.isFetching ? "Checking block status…" : "Retry block status",
-              icon: "refresh-outline" as const,
-              disabled: blockStatus.isFetching,
-              onPress: () => void blockStatus.refetch(),
-            }]),
-          ],
-        }
     : participantMenu;
 
   const chatsQuery = useQuery({
@@ -313,7 +270,13 @@ export default function TaskRemarkScreen() {
       if (!task || !user || !accessToken) throw new Error("Unable to load task remarks.");
       return getTaskChatPage(task.id, user, accessToken, null, signal);
     },
-    enabled: Boolean(isScreenActive && task && user && accessToken && employeeId),
+    enabled: Boolean(
+      isScreenActive &&
+      task &&
+      user &&
+      accessToken &&
+      employeeId,
+    ),
     refetchInterval: 15_000,
     refetchIntervalInBackground: false,
   });
@@ -321,7 +284,13 @@ export default function TaskRemarkScreen() {
   const historyCursor = historyStart?.taskId === String(task?.id) ? historyStart.cursor : null;
   const history = useCursorList(
     ["task-chat-history", task?.id, employeeId, historyCursor],
-    Boolean(isScreenActive && historyCursor && task && user && accessToken),
+    Boolean(
+      isScreenActive &&
+      historyCursor &&
+      task &&
+      user &&
+      accessToken,
+    ),
     (cursor, signal) => {
       if (!task || !user || !accessToken || !historyCursor) throw new Error("Unable to load task remark history.");
       return getTaskChatPage(task.id, user, accessToken, cursor ?? historyCursor, signal);
@@ -419,29 +388,6 @@ export default function TaskRemarkScreen() {
     }
   };
 
-  function getTaskChatParticipants() {
-    const participants = new Map<number, string>();
-    const addParticipant = (id?: number | null, name?: string | null) => {
-      if (typeof id !== "number" || !Number.isSafeInteger(id) || id <= 0 || id === employeeId) return;
-      participants.set(id, name?.trim() || participants.get(id) || `Employee #${id}`);
-    };
-
-    addParticipant(task?.createdByEmployeeID, task?.createdByName ||
-      [task?.createdByEmployee?.employeeFirstName, task?.createdByEmployee?.employeeLastName].filter(Boolean).join(" "));
-    for (const assignment of task?.assignments ?? []) {
-      const employee = assignment.manageEmployee;
-      addParticipant(assignment.manageEmployeeID,
-        [employee?.employeeFirstName, employee?.employeeLastName].filter(Boolean).join(" "));
-    }
-    for (const message of messages) {
-      addParticipant(message.employeeID, message.senderName);
-    }
-
-    return [...participants].map(([id, name]) => ({ id, name }));
-  }
-
-  const taskParticipants = getTaskChatParticipants();
-
   function openTaskChatActions() {
     const myEmployeeId = user?.employee?.id;
     const isTaskParticipant = myEmployeeId != null && (
@@ -449,47 +395,47 @@ export default function TaskRemarkScreen() {
       task?.assignments?.some((assignment) => assignment.manageEmployeeID === myEmployeeId) ||
       task?.engineerAssignments?.some((assignment) => assignment.manageEmployeeID === myEmployeeId)
     );
-    const reportableMessages = messages.flatMap((message) => {
-      const sender = message.employeeID;
-      if (
-        myEmployeeId == null || typeof sender !== "number" || !Number.isSafeInteger(sender) ||
-        sender < 1 || sender === myEmployeeId || !Number.isSafeInteger(message.id) || message.id < 1 ||
-        (message.recipientEmployeeID != null
-          ? message.recipientEmployeeID !== myEmployeeId
-          : !isTaskParticipant)
-      ) return [];
+    const reportableMessages = safetyEnabled
+      ? messages.flatMap((message) => {
+          const sender = message.employeeID;
+          if (
+            myEmployeeId == null || typeof sender !== "number" || !Number.isSafeInteger(sender) ||
+            sender < 1 || sender === myEmployeeId || !Number.isSafeInteger(message.id) || message.id < 1 ||
+            (message.recipientEmployeeID != null
+              ? message.recipientEmployeeID !== myEmployeeId
+              : !isTaskParticipant)
+          ) return [];
 
-      const target: Extract<ReportTarget, { type: "message" }> = {
-        type: "message",
-        taskChatId: message.id,
-        employeeId: sender,
-        name: message.senderName?.trim() || `Employee #${sender}`,
-        preview: message.message?.trim() || (message.attachmentUrl ? "Attachment" : "Message"),
-      };
-      return [{
-        label: target.name,
-        detail: target.preview.replace(/\s+/g, " ").slice(0, 100),
-        icon: "chatbubble-outline" as const,
-        onPress: () => setMessageReport(target),
-      }];
-    }).reverse();
+          const target: Extract<ReportTarget, { type: "message" }> = {
+            type: "message",
+            taskChatId: message.id,
+            employeeId: sender,
+            name: message.senderName?.trim() || `Employee #${sender}`,
+            preview: message.message?.trim() || (message.attachmentUrl ? "Attachment" : "Message"),
+          };
+          return [{
+            label: target.name,
+            detail: target.preview.replace(/\s+/g, " ").slice(0, 100),
+            icon: "chatbubble-outline" as const,
+            onPress: () => setMessageReport(target),
+          }];
+        }).reverse()
+      : [];
 
-    const employeeActions = taskParticipants.map(({ id, name }, index) => ({
-      label: name,
-      section: index === 0 ? "People in this task" : undefined,
-      icon: "person-outline" as const,
-      onPress: () => {
-        setParticipantMenu(null);
-        setSafetyParticipant({ id, name });
-      },
-    }));
+    if (!reportableMessages.length) {
+      Alert.alert(
+        "Task Remark Safety",
+        "There are no messages from other participants to report yet.",
+      );
+      return;
+    }
 
     setParticipantMenu({
       kind: "menu",
       presentation: "task",
       title: "Task Remark Safety",
       actions: [
-        ...(reportableMessages.length ? [{
+        {
           label: "Report Message",
           icon: "flag-outline" as const,
           onPress: () => setParticipantMenu({
@@ -498,8 +444,7 @@ export default function TaskRemarkScreen() {
             title: "Report Message",
             actions: reportableMessages,
           }),
-        }] : []),
-        ...employeeActions,
+        },
       ],
     });
   }
@@ -769,14 +714,14 @@ export default function TaskRemarkScreen() {
               />
             </Pressable>
           ) : null}
-          {task && safetyEnabled && taskParticipants.length > 0 ? (
+          {task && employeeId != null ? (
             <Pressable
               onPress={openTaskChatActions}
               style={styles.headerActionsButton}
               accessibilityRole="button"
               accessibilityLabel="Task Remark safety actions"
             >
-              <Ionicons name="ellipsis-horizontal" size={22} color={colors.textPrimary} />
+              <Ionicons name="ellipsis-vertical" size={22} color={colors.textPrimary} />
             </Pressable>
           ) : null}
         </View>
@@ -945,17 +890,6 @@ export default function TaskRemarkScreen() {
                 </Pressable>
               </View>
             ) : null}
-
-            {accessToken && taskParticipants.length >= 2 && (
-              <ChatMentionSuggestions
-                key={task.id}
-                draft={draft}
-                participants={taskParticipants}
-                token={accessToken}
-                maxLength={2000}
-                onSelect={(previous, next) => setDraft((current) => current === previous ? next : current)}
-              />
-            )}
 
             <View style={styles.composer}>
               <Pressable
@@ -1141,12 +1075,7 @@ export default function TaskRemarkScreen() {
         <MessagingSafetyDialog
           overlay={safetyOverlay}
           onClose={closeParticipantSafety}
-          reportOwnBlock={blockStatus.data?.isBlockedByMe === true}
-          onRestrictionRefresh={(targetId) => {
-            if (accessToken) {
-              void refreshEmployeeBlockStatus(queryClient, accountKey, targetId, accessToken).catch(() => undefined);
-            }
-          }}
+          allowBlock={false}
         />
       </SafeAreaView>
     </>

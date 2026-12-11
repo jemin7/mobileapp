@@ -1,10 +1,12 @@
 import { useQuery } from "@tanstack/react-query";
 
 import {
+  UserPolicyIdentityMismatchError,
   formatUserPolicyError,
+  getPublishedGpsAttendancePolicy,
   getUserPoliciesStatus,
   resolveEmployeePolicyIdentity,
-  type UserPolicyItem,
+  type PolicyDetailItem,
 } from "../api/userPolicies";
 import { useAuth } from "../auth/AuthProvider";
 
@@ -16,7 +18,7 @@ export function useEmployeeUserPolicies(options?: {
   const actorId = identity.ok ? identity.actorId : null;
   const companyId = identity.ok ? identity.companyId : null;
 
-  const query = useQuery<UserPolicyItem[]>({
+  const query = useQuery<PolicyDetailItem[]>({
     queryKey: ["privacy-and-user-policy", companyId, actorId, user?.id],
     enabled: Boolean(accessToken && identity.ok && actorId && companyId),
     queryFn: async ({ signal }) => {
@@ -24,14 +26,22 @@ export function useEmployeeUserPolicies(options?: {
         throw new Error("Sign in to view user policies.");
       }
 
-      const statusResponse = await getUserPoliciesStatus(
-        companyId,
-        actorId,
-        accessToken,
-        signal,
-      );
+      const [statusResponse, gpsPolicy] = await Promise.all([
+        getUserPoliciesStatus(companyId, actorId, accessToken, signal),
+        getPublishedGpsAttendancePolicy(companyId, actorId, accessToken, signal).catch(
+          (gpsError) => {
+            if (
+              signal?.aborted ||
+              gpsError instanceof UserPolicyIdentityMismatchError
+            ) {
+              throw gpsError;
+            }
+            return null;
+          },
+        ),
+      ]);
 
-      return statusResponse.data;
+      return gpsPolicy ? [...statusResponse.data, gpsPolicy] : statusResponse.data;
     },
     staleTime: 0,
     gcTime: 0,

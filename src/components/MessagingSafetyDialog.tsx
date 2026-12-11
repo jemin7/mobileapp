@@ -33,13 +33,15 @@ export type SafetyOverlay =
 export default function MessagingSafetyDialog({
   overlay,
   onClose,
+  allowBlock = true,
   reportOwnBlock = false,
   onRestrictionRefresh,
 }: {
   overlay: SafetyOverlay | null;
   onClose: () => void;
+  allowBlock?: boolean;
   reportOwnBlock?: boolean;
-  onRestrictionRefresh: (employeeId: number) => void;
+  onRestrictionRefresh?: (employeeId: number) => void;
 }) {
   const { colors } = useTheme();
   const styles = createStyles(colors);
@@ -119,6 +121,7 @@ export default function MessagingSafetyDialog({
                     : `message-${overlay.target.memoId}`
                   : `employee-${overlay.target.employeeId}`}
                 target={overlay.target}
+                allowBlock={allowBlock}
                 blockedByMe={reportOwnBlock}
                 busy={busy}
                 onClose={onClose}
@@ -174,13 +177,14 @@ function ActionRow({ action, styles, compact, navigation, separated, taskMenu }:
 }
 
 function ReportForm({
-  target, blockedByMe, busy, onClose, onRestrictionRefresh, colors, styles,
+  target, allowBlock, blockedByMe, busy, onClose, onRestrictionRefresh, colors, styles,
 }: {
   target: ReportTarget;
+  allowBlock: boolean;
   blockedByMe: boolean;
   busy: { current: boolean };
   onClose: () => void;
-  onRestrictionRefresh: (employeeId: number) => void;
+  onRestrictionRefresh?: (employeeId: number) => void;
   colors: Colors;
   styles: ReturnType<typeof createStyles>;
 }) {
@@ -196,7 +200,7 @@ function ReportForm({
     mutationFn: async () => {
       if (!accessToken || !reason) throw new Error("Missing report details.");
       return submitSafetyReport(target, {
-        reason, description: description.trim() || undefined, alsoBlock: alsoBlock && !blockedByMe,
+        reason, description: description.trim() || undefined, alsoBlock: allowBlock && alsoBlock && !blockedByMe,
       }, accessToken);
     },
   });
@@ -216,7 +220,7 @@ function ReportForm({
     setFeedback("");
     try {
       const receipt = await submit.mutateAsync();
-      if (alsoBlock || receipt.isBlocked) onRestrictionRefresh(target.employeeId);
+      if (allowBlock && (alsoBlock || receipt.isBlocked)) onRestrictionRefresh?.(target.employeeId);
       void queryClient.invalidateQueries({ queryKey: [...accountKey, "my-reports"] });
       setConfirmation(
         receipt.reportReference ? `Report reference: ${receipt.reportReference}` : "Your report was submitted successfully.",
@@ -298,7 +302,7 @@ function ReportForm({
           textAlignVertical="top"
           style={styles.input}
         />
-        {!blockedByMe ? (
+        {allowBlock && !blockedByMe ? (
           <Pressable
             style={styles.row}
             accessibilityRole="checkbox"

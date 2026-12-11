@@ -68,7 +68,12 @@ export default function HomeHeader({
                 source={{ uri: photoUri }}
                 style={styles.avatarImage}
                 resizeMode="cover"
-                onError={() => setPhotoError(true)}
+                onError={(event) => {
+                  if (__DEV__) {
+                    console.warn("[PROFILE] HomeHeader photo load error", photoUri, event.nativeEvent?.error);
+                  }
+                  setPhotoError(true);
+                }}
               />
             ) : (
               <Text style={styles.avatarText}>{initials}</Text>

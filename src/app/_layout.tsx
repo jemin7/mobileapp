@@ -11,10 +11,9 @@ import { StatusBar } from "expo-status-bar";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 import { useEffect, useRef } from "react";
 
-import { hasEmployeeMobileAccess, isCompanyAdmin, isMobileAdminAccount } from "../api/auth";
+import { hasEmployeeMobileAccess, isMobileAdminAccount } from "../api/auth";
 import { AuthProvider, useAuth } from "../auth/AuthProvider";
 import { UserPolicyGate } from "../auth/UserPolicyGate";
-import { useEmployeeModuleAccess, useManagerScope } from "../hooks/useManagerScope";
 import { useCompanySubscription } from "../hooks/useCompanySubscription";
 import { PERSISTED_QUERY_CACHE_MAX_AGE_MS } from "../queryCachePersister";
 import { ThemeProvider, useTheme } from "../theme/ThemeProvider";
@@ -85,28 +84,36 @@ function AppLayout() {
   const { allowsRoute } = useCompanySubscription();
 
   const adminSession = isMobileAdminAccount(user);
-  const companyAdminSession = isCompanyAdmin(user);
   const employeeSession = hasEmployeeMobileAccess(user);
   const userId = user?.id;
   const requiresPasswordChange = isAuthenticated && user?.mustChangePassword === true;
-  const { hasReportees, canUseTeamAttendance } = useManagerScope(isAuthenticated && employeeSession && !requiresPasswordChange && allowsRoute("approvals"));
-  const { isCompanyOwner } = useEmployeeModuleAccess(isAuthenticated && employeeSession && !requiresPasswordChange && allowsRoute("approvals"));
-  const canAccessApprovals = hasReportees || isCompanyOwner || companyAdminSession;
   const employeeId = employeeSession ? user.employee?.id : undefined;
   const companyId = user?.companyID;
   const promptedPushAccount = useRef<string | undefined>(undefined);
+  const accessTokenRef = useRef(accessToken);
+  accessTokenRef.current = accessToken;
+  const hasAccessToken = Boolean(accessToken);
 
   useEffect(() => {
     if (Platform.OS !== "android" || !isAuthenticated || !employeeId) {
       if (!isAuthenticated) promptedPushAccount.current = undefined;
       return;
     }
-    if (!accessToken || isLoading || requiresPasswordChange) return;
+    if (!hasAccessToken || isLoading || requiresPasswordChange) return;
 
     const account = `${companyId ?? ""}:${userId}:${employeeId}`;
     const controller = new AbortController();
-    const register = (allowPrompt = false, refreshedToken?: string) =>
-      void registerMobilePushToken({ accessToken, account, signal: controller.signal, allowPrompt, refreshedToken });
+    const register = (allowPrompt = false, refreshedToken?: string) => {
+      const currentAccessToken = accessTokenRef.current;
+      if (!currentAccessToken) return;
+      void registerMobilePushToken({
+        accessToken: currentAccessToken,
+        account,
+        signal: controller.signal,
+        allowPrompt,
+        refreshedToken,
+      });
+    };
     const allowPrompt = promptedPushAccount.current !== account;
     promptedPushAccount.current = account;
 
@@ -132,7 +139,7 @@ function AppLayout() {
       tokenSubscription.remove();
       removeNetworkListener();
     };
-  }, [accessToken, companyId, employeeId, isAuthenticated, isLoading, requiresPasswordChange, userId]);
+  }, [companyId, employeeId, hasAccessToken, isAuthenticated, isLoading, requiresPasswordChange, userId]);
 
   const segments = useSegments();
   const router = useRouter();
@@ -221,32 +228,15 @@ function AppLayout() {
 
         <Stack.Protected guard={isAuthenticated && (adminSession || employeeSession) && !requiresPasswordChange}>
           <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
-          <Stack.Screen name="profile" options={{ headerShown: false }} />
-          <Stack.Screen name="privacy-and-user-policy" options={{ headerShown: false }} />
           <Stack.Screen name="user-policy/[moduleName]" options={{ headerShown: false }} />
-          <Stack.Screen name="terms-of-use" options={{ headerShown: false }} />
-          <Stack.Screen name="help-and-support" options={{ headerShown: false }} />
           <Stack.Screen name="request-account-data-deletion" options={{ headerShown: false }} />
-        </Stack.Protected>
-
-        <Stack.Protected guard={isAuthenticated && !requiresPasswordChange && (companyAdminSession || adminSession || (employeeSession && allowsRoute("privacy-and-data-policy")))}>
-          <Stack.Screen name="privacy-and-data-policy" options={{ headerShown: false }} />
+          <Stack.Screen name="account-deletion-request/[id]" options={{ headerShown: false }} />
         </Stack.Protected>
 
         <Stack.Protected guard={isAuthenticated && employeeSession && !requiresPasswordChange}>
-          <Stack.Protected guard={allowsRoute("attendance-history")}>
-            <Stack.Screen
-              name="attendance-history"
-              options={{ headerShown: false }}
-            />
-          </Stack.Protected>
 
           <Stack.Protected guard={allowsRoute("payslip/[id]")}>
             <Stack.Screen name="payslip/[id]" options={{ headerShown: false }} />
-          </Stack.Protected>
-
-          <Stack.Protected guard={allowsRoute("notice")}>
-            <Stack.Screen name="notice" options={{ headerShown: false }} />
           </Stack.Protected>
 
           <Stack.Protected guard={allowsRoute("task-details")}>
@@ -285,37 +275,6 @@ function AppLayout() {
           </Stack.Protected>
 
 
-          <Stack.Protected guard={canAccessApprovals}>
-            <Stack.Protected guard={allowsRoute("approvals")}>
-              <Stack.Screen name="approvals" options={{ headerShown: false }} />
-            </Stack.Protected>
-          </Stack.Protected>
-
-          <Stack.Protected guard={hasReportees}>
-            <Stack.Protected guard={allowsRoute("manager-roster")}>
-              <Stack.Screen name="manager-roster" options={{ headerShown: false }} />
-            </Stack.Protected>
-          </Stack.Protected>
-
-          <Stack.Protected guard={allowsRoute("my-team") && canUseTeamAttendance}>
-            <Stack.Screen
-              name="my-team/employee/[id]"
-              options={{ headerShown: false }}
-            />
-
-            <Stack.Screen name="my-team" options={{ headerShown: false }} />
-            <Stack.Screen name="my-team/[category]" options={{ headerShown: false }} />
-          </Stack.Protected>
-
-          <Stack.Protected guard={allowsRoute("my-reportees") && hasReportees}>
-            <Stack.Screen name="my-reportees" options={{ headerShown: false }} />
-            <Stack.Screen name="my-reportees/[category]" options={{ headerShown: false }} />
-          </Stack.Protected>
-
-          <Stack.Protected guard={allowsRoute("notifications")}>
-            <Stack.Screen name="notifications" options={{ headerShown: false }} />
-          </Stack.Protected>
-
           <Stack.Screen name="leave-details" options={{ headerShown: false }} />
 
           <Stack.Protected guard={allowsRoute("reimbursement-details")}>
@@ -340,7 +299,6 @@ function AppLayout() {
               options={{ headerShown: false }}
             />
           </Stack.Protected>
-          <Stack.Screen name="diagnostics" />
         </Stack.Protected>
       </Stack>
     </>

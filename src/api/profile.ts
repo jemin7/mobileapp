@@ -1,4 +1,4 @@
-import { apiRequest, apiUploadFile, MOBILE_API_URL } from "./client";
+import { apiRequest, apiUploadFile, MOBILE_API_URL, resolveBackendFileUrl } from "./client";
 export type EmployeeProfile = {
   id: number;
   employeeID?: string | null;
@@ -14,27 +14,36 @@ export type EmployeeProfile = {
   designation?: string | null;
 };
 
-
-
 export async function getEmployeeProfile(
   token: string | null,
 ): Promise<EmployeeProfile> {
-  return apiRequest<EmployeeProfile>("/api/mobile/v1/profile/me", {
+  const profile = await apiRequest<EmployeeProfile>("/api/mobile/v1/profile/me", {
     method: "GET",
     token,
   });
+
+  if (__DEV__) {
+    console.info(
+      "[PROFILE] Loaded profile",
+      JSON.stringify({
+        id: profile?.id ?? null,
+        employeePhotoUrl: profile?.employeePhotoUrl ?? null,
+        resolvedPhotoUri: getEmployeePhotoUri(profile?.employeePhotoUrl),
+      }),
+    );
+  }
+
+  return profile;
 }
 
 export function getEmployeePhotoUri(photoUrl?: string | null): string | null {
-  if (!photoUrl) return null;
+  const resolved = resolveBackendFileUrl(photoUrl);
+  if (resolved) return resolved;
 
-  if (/^https?:\/\//i.test(photoUrl)) {
-    return photoUrl;
-  }
+  const trimmed = photoUrl?.trim();
+  if (!trimmed || !MOBILE_API_URL) return null;
 
-  if (!MOBILE_API_URL) return null;
-
-  return `${MOBILE_API_URL}${photoUrl.startsWith("/") ? photoUrl : `/${photoUrl}`}`;
+  return `${MOBILE_API_URL}${trimmed.startsWith("/") ? trimmed : `/${trimmed}`}`;
 }
 
 export async function uploadEmployeeProfilePhoto(

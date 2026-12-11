@@ -1,5 +1,6 @@
 import { Ionicons } from "@expo/vector-icons";
 import RenderHTML from "@native-html/render";
+import { marked } from "marked";
 import { type ReactElement, useEffect, useMemo, useState } from "react";
 import {
   Linking,
@@ -16,9 +17,40 @@ import {
   type PolicyDetailItem,
   type UserPolicyItem,
 } from "../api/userPolicies";
-import { formatPolicyHtml } from "../auth/MobilePolicyGate";
 import { useTheme } from "../theme/ThemeProvider";
 import { AppText as Text } from "./InterTypography";
+
+/**
+ * The policy service can return Markdown in bodyHtml, sometimes wrapped in
+ * <p>/<div> tags. Detect those cases before giving the text to RenderHTML.
+ * Display formatting only: backend policy IDs, text and audit remain unchanged.
+ */
+export function formatPolicyHtml(content: string): string {
+  const source = content.trim();
+  const markdownPattern = /^\s*(?:#{1,6}\s+\S|[-*+]\s+\S|\d+\.\s+\S)/m;
+
+  if (markdownPattern.test(source)) {
+    return marked.parse(source, { async: false, gfm: true, breaks: false }) as string;
+  }
+
+  const unwrapped = source
+    .replace(/<br\s*\/?>/gi, "\n")
+    .replace(/<\/(?:p|div)>/gi, "\n\n")
+    .replace(/<(?:p|div)\b[^>]*>/gi, "")
+    .replace(/<[^>]+>/g, "")
+    .replace(/&nbsp;/gi, " ")
+    .replace(/&amp;/gi, "&")
+    .replace(/&lt;/gi, "<")
+    .replace(/&gt;/gi, ">")
+    .replace(/&quot;/gi, '"')
+    .trim();
+
+  if (markdownPattern.test(unwrapped)) {
+    return marked.parse(unwrapped, { async: false, gfm: true, breaks: false }) as string;
+  }
+
+  return source;
+}
 
 export function getResponseStatusDisplay(
   policy: Pick<PolicyDetailItem, "responseStatus" | "requiresResponse">,

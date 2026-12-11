@@ -419,7 +419,7 @@ export function getPolicyVersionSignature(policies: readonly UserPolicyItem[]): 
 
 export function validatePolicyReceipt(
   receipt: unknown,
-  policy: UserPolicyItem,
+  policy: Pick<PolicyDetailItem, "policyId" | "version">,
   expectedActorId: number,
   expectedCompanyId: number,
 ): UserPolicyReceipt | null {
@@ -854,5 +854,252 @@ export async function orchestratePolicyAcceptance(
     latestStatus,
     versionChanged: false,
     errorMessage: PARTIAL_POLICY_FAILURE_MESSAGE,
+  };
+}
+
+export type GpsAttendanceConsentDecision =
+  | { status: "ACCEPTED"; policy: PolicyDetailItem }
+  | { status: "REQUIRES_CONSENT"; policy: PolicyDetailItem };
+
+export type SubmitGpsConsentTransport = {
+  submitPolicy: (
+    policy: PolicyDetailItem,
+    action: UserPolicyRequiredAction,
+  ) => Promise<UserPolicyReceipt | null>;
+  fetchStatus: () => Promise<GpsAttendanceConsentDecision>;
+};
+
+export type SubmitGpsConsentResult =
+  | {
+      completed: true;
+      policy: PolicyDetailItem;
+      versionChanged: false;
+      errorMessage: "";
+    }
+  | {
+      completed: false;
+      policy: PolicyDetailItem | null;
+      versionChanged: boolean;
+      errorMessage: string;
+    };
+
+export const GPS_POLICY_MISSING_CONFIG_MESSAGE =
+  "GPS Attendance Disclosure policy is not published for your company. Please contact HR support.";
+
+export const GPS_POLICY_REJECTED_MESSAGE =
+  "GPS Attendance Disclosure consent was rejected. GPS attendance cannot proceed until consent is permitted and accepted.";
+
+export const GPS_POLICY_UPDATED_MESSAGE =
+  "The GPS Attendance Disclosure policy was updated. Please review the current version and confirm again.";
+
+export function extractPublishedGpsAttendancePolicy(
+  raw: unknown,
+  expectedActorId: number,
+  expectedCompanyId: number,
+): PolicyDetailItem | null {
+  if (!raw || typeof raw !== "object") {
+    throw new InvalidUserPolicyResponseError("Invalid feature disclosure status response.");
+  }
+
+  const record = raw as Record<string, unknown>;
+
+  if (
+    !isPositiveSafeInteger(record.actorId) ||
+    !isPositiveSafeInteger(record.companyId)
+  ) {
+    throw new InvalidUserPolicyResponseError(
+      "Feature disclosure status response is missing employee or company identity.",
+    );
+  }
+
+  if (record.actorId !== expectedActorId || record.companyId !== expectedCompanyId) {
+    throw new UserPolicyIdentityMismatchError(
+      `Policy identity mismatch (expected company ${expectedCompanyId} / actor ${expectedActorId}).`,
+    );
+  }
+
+  if (!Array.isArray(record.data)) {
+    throw new InvalidUserPolicyResponseError(
+      "Feature disclosure status response is missing policy list.",
+    );
+  }
+
+  const candidates: Array<{ policy: PolicyDetailItem; isExplicitActive: boolean }> = [];
+
+  for (const item of record.data) {
+    if (!item || typeof item !== "object") continue;
+    const itemRecord = item as Record<string, unknown>;
+
+    const moduleName =
+      typeof itemRecord.moduleName === "string"
+        ? itemRecord.moduleName.trim().toUpperCase()
+        : "";
+    if (moduleName !== "GPS_ATTENDANCE") continue;
+
+    const status =
+      typeof itemRecord.status === "string"
+        ? itemRecord.status.trim().toUpperCase()
+        : "";
+    if (status !== "PUBLISHED") continue;
+
+    const parsed = parseSinglePolicyDetailRecord(
+      itemRecord,
+      "GPS_ATTENDANCE",
+      expectedActorId,
+      expectedCompanyId,
+      true,
+    );
+    if (!parsed || !parsed.effectiveFrom || Number.isNaN(Date.parse(parsed.effectiveFrom))) {
+      continue;
+    }
+
+    const isExplicitActive =
+      itemRecord.isActive === true || itemRecord.isCurrent === true;
+    candidates.push({ policy: parsed, isExplicitActive });
+  }
+
+  if (candidates.length === 0) {
+    return null;
+  }
+
+  return candidates.find((c) => c.isExplicitActive)?.policy ?? candidates[0].policy;
+}
+
+export function parseGpsAttendanceStatusResponse(
+  raw: unknown,
+  expectedActorId: number,
+  expectedCompanyId: number,
+): GpsAttendanceConsentDecision {
+  const selected = extractPublishedGpsAttendancePolicy(
+    raw,
+    expectedActorId,
+    expectedCompanyId,
+  );
+
+  if (!selected) {
+    throw new InvalidUserPolicyResponseError(GPS_POLICY_MISSING_CONFIG_MESSAGE);
+  }
+
+  const action = resolveRequiredResponseAction(selected.responseType);
+  if (action !== "approve") {
+    throw new UnsupportedPolicyResponseTypeError(selected.responseType ?? "UNKNOWN");
+  }
+
+  if (selected.responseStatus === "ACKNOWLEDGED") {
+    throw new UnsupportedPolicyResponseTypeError("ACKNOWLEDGED");
+  }
+
+  if (selected.responseStatus === "ACCEPTED" && selected.requiresResponse === false) {
+    return { status: "ACCEPTED", policy: selected };
+  }
+
+  if (selected.responseStatus === "REJECTED" && selected.requiresResponse === false) {
+    throw new InvalidUserPolicyResponseError(GPS_POLICY_REJECTED_MESSAGE);
+  }
+
+  return { status: "REQUIRES_CONSENT", policy: selected };
+}
+
+export async function orchestrateGpsConsentAcceptance(
+  reviewedPolicy: PolicyDetailItem,
+  transport: SubmitGpsConsentTransport,
+): Promise<SubmitGpsConsentResult> {
+  if (reviewedPolicy.moduleName !== "GPS_ATTENDANCE" || reviewedPolicy.status !== "PUBLISHED") {
+    return {
+      completed: false,
+      policy: reviewedPolicy,
+      versionChanged: false,
+      errorMessage: GPS_POLICY_MISSING_CONFIG_MESSAGE,
+    };
+  }
+
+  let action: UserPolicyRequiredAction;
+  try {
+    action = resolveRequiredResponseAction(reviewedPolicy.responseType);
+  } catch (error) {
+    return {
+      completed: false,
+      policy: reviewedPolicy,
+      versionChanged: false,
+      errorMessage:
+        error instanceof Error ? error.message : "Unsupported policy response type.",
+    };
+  }
+
+  if (action !== "approve") {
+    return {
+      completed: false,
+      policy: reviewedPolicy,
+      versionChanged: false,
+      errorMessage: `Unsupported policy response type: ${reviewedPolicy.responseType ?? action}`,
+    };
+  }
+
+  let submitError: unknown = null;
+  try {
+    await transport.submitPolicy(reviewedPolicy, action);
+  } catch (error) {
+    submitError = error;
+  }
+
+  if (
+    submitError instanceof UserPolicyIdentityMismatchError ||
+    submitError instanceof UnsupportedPolicyResponseTypeError
+  ) {
+    return {
+      completed: false,
+      policy: null,
+      versionChanged: false,
+      errorMessage: submitError.message,
+    };
+  }
+
+  let verified: GpsAttendanceConsentDecision;
+  try {
+    verified = await transport.fetchStatus();
+  } catch (verifyError) {
+    const primaryFailure = submitError ?? verifyError;
+    return {
+      completed: false,
+      policy: null,
+      versionChanged: false,
+      errorMessage:
+        primaryFailure instanceof Error
+          ? primaryFailure.message
+          : "Unable to verify GPS attendance consent. Please try again.",
+    };
+  }
+
+  const sameVersion =
+    verified.policy.policyId === reviewedPolicy.policyId &&
+    verified.policy.version === reviewedPolicy.version;
+
+  if (verified.status === "ACCEPTED" && sameVersion) {
+    return {
+      completed: true,
+      policy: verified.policy,
+      versionChanged: false,
+      errorMessage: "",
+    };
+  }
+
+  const hadConflict = isConflictError(submitError);
+  if (hadConflict || !sameVersion) {
+    return {
+      completed: false,
+      policy: verified.policy,
+      versionChanged: true,
+      errorMessage: GPS_POLICY_UPDATED_MESSAGE,
+    };
+  }
+
+  return {
+    completed: false,
+    policy: verified.policy,
+    versionChanged: false,
+    errorMessage:
+      submitError instanceof Error && submitError.message
+        ? submitError.message
+        : "GPS attendance consent could not be confirmed. Please try again.",
   };
 }

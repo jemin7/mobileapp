@@ -2,6 +2,9 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import {
+  GPS_POLICY_MISSING_CONFIG_MESSAGE,
+  GPS_POLICY_REJECTED_MESSAGE,
+  GPS_POLICY_UPDATED_MESSAGE,
   InvalidUserPolicyResponseError,
   PARTIAL_POLICY_FAILURE_MESSAGE,
   POLICY_VERSION_UPDATED_MESSAGE,
@@ -11,16 +14,20 @@ import {
   assertPolicyDetailVersionMatch,
   buildConsolidatedPolicyStatusPath,
   buildPolicyDetailPath,
+  extractPublishedGpsAttendancePolicy,
   filterAndOrderApplicablePolicies,
   formatEffectiveDate,
   formatPolicyRespondedAt,
   getOutstandingPolicies,
+  orchestrateGpsConsentAcceptance,
   orchestratePolicyAcceptance,
+  parseGpsAttendanceStatusResponse,
   parsePolicyDetailResponse,
   resolveEmployeePolicyIdentity,
   resolveRequiredResponseAction,
   validatePolicyReceipt,
   validateUserPolicyStatusResponse,
+  type PolicyDetailItem,
   type UserPolicyItem,
 } from "../userPoliciesLogic.ts";
 
@@ -566,5 +573,312 @@ describe("policy detail endpoints, parsing, and version checks", () => {
       () => assertPolicyDetailVersionMatch(detail, 101, "1.0"),
       PolicyVersionMismatchError,
     );
+  });
+});
+
+function makeGpsPolicy(overrides: Partial<PolicyDetailItem> = {}): PolicyDetailItem {
+  return {
+    policyId: 201,
+    policyType: "GPS_ATTENDANCE",
+    moduleName: "GPS_ATTENDANCE",
+    policyName: "GPS Attendance Disclosure & Feature Consent",
+    version: "1.0",
+    effectiveFrom: "2026-12-09T00:00:00.000Z",
+    status: "PUBLISHED",
+    responseType: "ACCEPT",
+    responseStatus: "PENDING",
+    requiresResponse: true,
+    contentHtml: "<h1>GPS Attendance Disclosure</h1><p>Actual policy content.</p>",
+    ...overrides,
+  };
+}
+
+describe("parseGpsAttendanceStatusResponse", () => {
+  it("filters only PUBLISHED GPS_ATTENDANCE and excludes SELFIE_ATTENDANCE, DRAFT, and APPROVED", () => {
+    const decision = parseGpsAttendanceStatusResponse(
+      {
+        actorId: 2,
+        companyId: 1,
+        requiresAcceptance: true,
+        data: [
+          makeGpsPolicy({ policyId: 199, status: "DRAFT" }),
+          makeGpsPolicy({ policyId: 200, status: "APPROVED" }),
+          {
+            policyId: 301,
+            moduleName: "SELFIE_ATTENDANCE",
+            policyName: "Selfie Disclosure",
+            version: "1.0",
+            effectiveFrom: "2026-12-09T00:00:00.000Z",
+            status: "PUBLISHED",
+            responseType: "ACCEPT",
+            responseStatus: "PENDING",
+            requiresResponse: true,
+            contentHtml: "<p>Selfie</p>",
+          },
+          makeGpsPolicy({ policyId: 201 }),
+        ],
+      },
+      2,
+      1,
+    );
+
+    assert.equal(decision.status, "REQUIRES_CONSENT");
+    assert.equal(decision.policy.policyId, 201);
+    assert.equal(decision.policy.moduleName, "GPS_ATTENDANCE");
+  });
+
+  it("returns ACCEPTED when GPS_ATTENDANCE is accepted even if top-level requiresAcceptance is true for SELFIE_ATTENDANCE", () => {
+    const decision = parseGpsAttendanceStatusResponse(
+      {
+        actorId: 2,
+        companyId: 1,
+        requiresAcceptance: true,
+        data: [
+          makeGpsPolicy({
+            policyId: 201,
+            responseType: "ACCEPT",
+            responseStatus: "ACCEPTED",
+            requiresResponse: false,
+          }),
+          {
+            policyId: 301,
+            moduleName: "SELFIE_ATTENDANCE",
+            policyName: "Selfie Attendance Disclosure",
+            version: "1.0",
+            effectiveFrom: "2026-12-09T00:00:00.000Z",
+            status: "PUBLISHED",
+            responseType: "ACCEPT",
+            responseStatus: "PENDING",
+            requiresResponse: true,
+            contentHtml: "<p>Selfie pending</p>",
+          },
+        ],
+      },
+      2,
+      1,
+    );
+
+    assert.equal(decision.status, "ACCEPTED");
+    assert.equal(decision.policy.policyId, 201);
+  });
+
+  it("throws configuration error if no PUBLISHED GPS_ATTENDANCE policy exists", () => {
+    assert.throws(
+      () =>
+        parseGpsAttendanceStatusResponse(
+          {
+            actorId: 2,
+            companyId: 1,
+            requiresAcceptance: false,
+            data: [
+              makeGpsPolicy({ status: "DRAFT" }),
+            ],
+          },
+          2,
+          1,
+        ),
+      (error: unknown) =>
+        error instanceof InvalidUserPolicyResponseError &&
+        error.message === GPS_POLICY_MISSING_CONFIG_MESSAGE,
+    );
+  });
+
+  it("rejects ACKNOWLEDGE or unsupported responseType for GPS consent", () => {
+    assert.throws(
+      () =>
+        parseGpsAttendanceStatusResponse(
+          {
+            actorId: 2,
+            companyId: 1,
+            requiresAcceptance: true,
+            data: [
+              makeGpsPolicy({ responseType: "ACKNOWLEDGE" }),
+            ],
+          },
+          2,
+          1,
+        ),
+      UnsupportedPolicyResponseTypeError,
+    );
+
+    assert.throws(
+      () =>
+        parseGpsAttendanceStatusResponse(
+          {
+            actorId: 2,
+            companyId: 1,
+            requiresAcceptance: false,
+            data: [
+              makeGpsPolicy({
+                responseType: "ACCEPT",
+                responseStatus: "ACKNOWLEDGED",
+                requiresResponse: false,
+              }),
+            ],
+          },
+          2,
+          1,
+        ),
+      UnsupportedPolicyResponseTypeError,
+    );
+  });
+
+  it("blocks GPS collection when policy is REJECTED with requiresResponse=false, and allows re-consent if requiresResponse=true", () => {
+    assert.throws(
+      () =>
+        parseGpsAttendanceStatusResponse(
+          {
+            actorId: 2,
+            companyId: 1,
+            requiresAcceptance: false,
+            data: [
+              makeGpsPolicy({
+                responseStatus: "REJECTED",
+                requiresResponse: false,
+              }),
+            ],
+          },
+          2,
+          1,
+        ),
+      (error: unknown) =>
+        error instanceof InvalidUserPolicyResponseError &&
+        error.message === GPS_POLICY_REJECTED_MESSAGE,
+    );
+
+    const retryable = parseGpsAttendanceStatusResponse(
+      {
+        actorId: 2,
+        companyId: 1,
+        requiresAcceptance: true,
+        data: [
+          makeGpsPolicy({
+            responseStatus: "REJECTED",
+            requiresResponse: true,
+          }),
+        ],
+      },
+      2,
+      1,
+    );
+    assert.equal(retryable.status, "REQUIRES_CONSENT");
+  });
+
+  it("rejects actorId or companyId mismatch", () => {
+    assert.throws(
+      () =>
+        parseGpsAttendanceStatusResponse(
+          {
+            actorId: 99,
+            companyId: 1,
+            requiresAcceptance: true,
+            data: [makeGpsPolicy()],
+          },
+          2,
+          1,
+        ),
+      UserPolicyIdentityMismatchError,
+    );
+  });
+});
+
+describe("orchestrateGpsConsentAcceptance", () => {
+  it("submits approve and verifies GPS_ATTENDANCE acceptance", async () => {
+    const reviewed = makeGpsPolicy();
+    const calls: string[] = [];
+
+    const result = await orchestrateGpsConsentAcceptance(reviewed, {
+      submitPolicy: async (policy, action) => {
+        calls.push(`POST:${policy.moduleName}:${action}:${policy.policyId}:${policy.version}`);
+        return { policyId: policy.policyId, version: policy.version, status: "ACCEPTED" };
+      },
+      fetchStatus: async () => {
+        calls.push("GET:status");
+        return {
+          status: "ACCEPTED",
+          policy: makeGpsPolicy({
+            responseStatus: "ACCEPTED",
+            requiresResponse: false,
+          }),
+        };
+      },
+    });
+
+    assert.equal(result.completed, true);
+    assert.equal(result.versionChanged, false);
+    assert.deepEqual(calls, ["POST:GPS_ATTENDANCE:approve:201:1.0", "GET:status"]);
+  });
+
+  it("treats POST timeout as completed if backend verification confirms the reviewed version is ACCEPTED", async () => {
+    const reviewed = makeGpsPolicy();
+
+    const result = await orchestrateGpsConsentAcceptance(reviewed, {
+      submitPolicy: async () => {
+        throw new Error("Submitting policy response timed out.");
+      },
+      fetchStatus: async () => ({
+        status: "ACCEPTED",
+        policy: makeGpsPolicy({
+          responseStatus: "ACCEPTED",
+          requiresResponse: false,
+        }),
+      }),
+    });
+
+    assert.equal(result.completed, true);
+    assert.equal(result.versionChanged, false);
+  });
+
+  it("resets consent flow and surfaces updated policy when version changes (409 or newer effective version)", async () => {
+    const reviewed = makeGpsPolicy({ policyId: 201, version: "1.0" });
+    const updated = makeGpsPolicy({
+      policyId: 202,
+      version: "1.1",
+      contentHtml: "<h1>Updated v1.1</h1>",
+    });
+
+    const result = await orchestrateGpsConsentAcceptance(reviewed, {
+      submitPolicy: async () => {
+        const conflict = new Error("Conflict") as Error & { status: number };
+        conflict.status = 409;
+        throw conflict;
+      },
+      fetchStatus: async () => ({
+        status: "REQUIRES_CONSENT",
+        policy: updated,
+      }),
+    });
+
+    assert.equal(result.completed, false);
+    assert.equal(result.versionChanged, true);
+    assert.equal(result.policy?.policyId, 202);
+    assert.equal(result.policy?.version, "1.1");
+    assert.equal(result.errorMessage, GPS_POLICY_UPDATED_MESSAGE);
+  });
+
+  it("extractPublishedGpsAttendancePolicy returns null when no published GPS policy exists", () => {
+    const missing = extractPublishedGpsAttendancePolicy(
+      {
+        actorId: 7,
+        companyId: 1,
+        requiresAcceptance: false,
+        data: [
+          {
+            policyId: 301,
+            moduleName: "SELFIE_ATTENDANCE",
+            policyName: "Selfie Disclosure",
+            version: "1.0",
+            effectiveFrom: "2026-12-09T00:00:00.000Z",
+            status: "PUBLISHED",
+            responseStatus: "PENDING",
+            requiresResponse: true,
+          },
+        ],
+      },
+      7,
+      1,
+    );
+
+    assert.equal(missing, null);
   });
 });

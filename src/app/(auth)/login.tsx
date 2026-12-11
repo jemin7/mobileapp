@@ -36,6 +36,7 @@ const LOGIN_LOGO = require("../../../assets/images/login-logo.png");
 const LEGAL_LINKS = [
   { label: "Privacy Policy", url: "https://entimehr.com/privacy-policy/index.html" },
   { label: "Terms and Conditions", url: "https://entimehr.com/terms-of-service/index.html" },
+  { label: "Help & Support", url: "https://entimehr.com/support/" },
 ];
 
 async function openLegalLink(url: string) {
@@ -310,17 +311,6 @@ export default function LoginScreen() {
                 </Pressable>
               </Fragment>
             ))}
-            <View style={styles.loginLinkSeparator} accessible={false} />
-            <Pressable
-              accessibilityRole="button"
-              onPress={() => Alert.alert(
-                "Help & Support",
-                "Contact your company’s HR team or EN-Time HR administrator for help with your employee account.",
-              )}
-              style={({ pressed }) => [styles.loginLink, pressed && styles.pressed]}
-            >
-              <Text style={styles.loginLinkText}>Help &amp; Support</Text>
-            </Pressable>
           </View>
           <Text style={styles.copyright}>
             © 2026 EN-Time HR · Product by Electrohelps Networks Pvt Ltd

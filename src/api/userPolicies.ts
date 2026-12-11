@@ -7,13 +7,18 @@ import {
   assertPolicyDetailVersionMatch,
   buildConsolidatedPolicyStatusPath,
   buildPolicyDetailPath,
+  extractPublishedGpsAttendancePolicy,
   filterAndOrderApplicablePolicies,
+  orchestrateGpsConsentAcceptance,
   orchestratePolicyAcceptance,
+  parseGpsAttendanceStatusResponse,
   parsePolicyDetailResponse,
   resolveRequiredResponseAction,
   validatePolicyReceipt,
   validateUserPolicyStatusResponse,
+  type GpsAttendanceConsentDecision,
   type PolicyDetailItem,
+  type SubmitGpsConsentResult,
   type SubmitOutstandingPoliciesResult,
   type UserPolicyItem,
   type UserPolicyReceipt,
@@ -115,6 +120,62 @@ export function formatUserPolicyError(error: unknown): string {
   }
 
   return "Couldn’t verify user policies. Please try again.";
+}
+
+export function formatGpsConsentError(error: unknown): string {
+  if (error instanceof UserPolicyIdentityMismatchError) {
+    return "Your employee or company context changed. Please sign in again.";
+  }
+
+  if (error instanceof UnsupportedPolicyResponseTypeError) {
+    return "This GPS attendance disclosure requires an unsupported response type. Please contact HR support.";
+  }
+
+  if (error instanceof PolicyVersionMismatchError) {
+    return error.message;
+  }
+
+  if (error instanceof InvalidUserPolicyResponseError) {
+    return (
+      error.message ||
+      "Unable to verify GPS attendance disclosure due to an invalid server response. Please try again."
+    );
+  }
+
+  if (error instanceof ApiError) {
+    if (/^subscription[ _]expired\.?$/i.test(error.message.trim())) {
+      return "Ask your company administrator to renew the subscription, then try again.";
+    }
+    if (error.status === 401) {
+      return "Your session has expired. Please sign in again.";
+    }
+    if (error.status === 403) {
+      return "You are not authorized to access the GPS attendance disclosure.";
+    }
+    if (error.status === 404) {
+      return "The GPS attendance disclosure is unavailable right now. Please try again.";
+    }
+    if (error.status === 409) {
+      return "GPS attendance disclosure versions were updated while reviewing. Refreshing the latest policy.";
+    }
+    if (error.status >= 500) {
+      return "The GPS attendance disclosure server is temporarily unavailable. Please try again.";
+    }
+    return error.message || `GPS disclosure request failed (${error.status}).`;
+  }
+
+  if (error instanceof TypeError) {
+    return "Connect to the internet to check your GPS attendance disclosure and continue.";
+  }
+
+  if (error instanceof Error) {
+    if (error.name === "AbortError" || /timed out/i.test(error.message)) {
+      return "The GPS attendance disclosure request timed out. Please try again.";
+    }
+    return error.message || "Couldn’t verify GPS attendance disclosure. Please try again.";
+  }
+
+  return "Couldn’t verify GPS attendance disclosure. Please try again.";
 }
 
 export async function getUserPoliciesStatus(
@@ -336,12 +397,26 @@ export async function getPolicyDetail(params: {
   );
   const altTimeout = withRequestTimeout(signal);
   try {
-    const rawAlt = await apiRequest<unknown>(altPath, {
-      method: "GET",
-      token,
-      signal: altTimeout.signal,
-      cache: "no-store",
-    });
+    let rawAlt: unknown;
+    try {
+      rawAlt = await apiRequest<unknown>(altPath, {
+        method: "GET",
+        token,
+        signal: altTimeout.signal,
+        cache: "no-store",
+      });
+    } catch (altQueryError) {
+      if (!isRejectedIncludeContentQueryError(altQueryError)) {
+        throw altQueryError;
+      }
+      const plainAltPath = altPath.replace(/\?includeContent=true$/, "");
+      rawAlt = await apiRequest<unknown>(plainAltPath, {
+        method: "GET",
+        token,
+        signal: altTimeout.signal,
+        cache: "no-store",
+      });
+    }
 
     const altDetail = parsePolicyDetailResponse(
       rawAlt,
@@ -512,7 +587,10 @@ export function getAcknowledgedUserPolicies(
 }
 
 export async function submitUserPolicyResponse(
-  policy: UserPolicyItem,
+  policy: Pick<
+    PolicyDetailItem,
+    "policyId" | "moduleName" | "version" | "status" | "responseType"
+  >,
   action: UserPolicyRequiredAction,
   expectedActorId: number,
   expectedCompanyId: number,
@@ -585,7 +663,7 @@ export async function submitUserPolicyResponse(
  * Never call automatically on modal close, back press, or network error.
  */
 export async function rejectUserPolicy(
-  policy: UserPolicyItem,
+  policy: Pick<PolicyDetailItem, "policyId" | "moduleName" | "version">,
   expectedActorId: number,
   expectedCompanyId: number,
   token: string | null,
@@ -635,6 +713,217 @@ export async function submitOutstandingUserPolicies(params: {
         token,
       ),
     fetchStatus: () => getUserPoliciesStatus(companyId, actorId, token),
+  });
+}
+
+export async function getPublishedGpsAttendancePolicy(
+  companyId: number,
+  actorId: number,
+  token: string | null,
+  signal?: AbortSignal,
+): Promise<PolicyDetailItem | null> {
+  const path = `/feature-disclosures/status/${companyId}/${actorId}`;
+  const timeout = withRequestTimeout(signal);
+
+  try {
+    const raw = await apiRequest<unknown>(path, {
+      method: "GET",
+      token,
+      signal: timeout.signal,
+      cache: "no-store",
+    });
+
+    return extractPublishedGpsAttendancePolicy(raw, actorId, companyId);
+  } catch (error) {
+    if (timeout.didTimeout()) {
+      throw new Error("The GPS policy status request timed out. Please try again.");
+    }
+    throw error;
+  } finally {
+    timeout.cleanup();
+  }
+}
+
+async function fetchGpsAttendanceConsentDecision(params: {
+  companyId: number;
+  actorId: number;
+  token: string | null;
+  signal?: AbortSignal;
+}): Promise<GpsAttendanceConsentDecision> {
+  const { companyId, actorId, token, signal } = params;
+  const path = `/feature-disclosures/status/${companyId}/${actorId}`;
+  const timeout = withRequestTimeout(signal);
+
+  try {
+    const raw = await apiRequest<unknown>(path, {
+      method: "GET",
+      token,
+      signal: timeout.signal,
+      cache: "no-store",
+    });
+
+    if (__DEV__) {
+      const rawRecord =
+        raw && typeof raw === "object" && !Array.isArray(raw)
+          ? (raw as Record<string, unknown>)
+          : null;
+      const rawData = rawRecord && Array.isArray(rawRecord.data) ? rawRecord.data : null;
+      console.info(
+        "[GPS_POLICY] Raw status response",
+        JSON.stringify({
+          path,
+          expectedActorId: actorId,
+          expectedCompanyId: companyId,
+          keys: summarizeResponseKeys(raw),
+          actorId: rawRecord?.actorId ?? null,
+          companyId: rawRecord?.companyId ?? null,
+          requiresAcceptance: rawRecord?.requiresAcceptance ?? null,
+          dataCount: rawData ? rawData.length : null,
+          items: rawData
+            ? rawData.map((entry) => {
+                if (!entry || typeof entry !== "object") return typeof entry;
+                const item = entry as Record<string, unknown>;
+                return {
+                  keys: Object.keys(item),
+                  policyId: item.policyId ?? null,
+                  moduleName: item.moduleName ?? null,
+                  status: item.status ?? null,
+                  version: item.version ?? null,
+                  effectiveFrom: item.effectiveFrom ?? null,
+                  responseType: item.responseType ?? null,
+                  responseStatus: item.responseStatus ?? null,
+                  requiresResponse: item.requiresResponse ?? null,
+                  contentHtmlLength:
+                    typeof item.contentHtml === "string" ? item.contentHtml.length : 0,
+                };
+              })
+            : null,
+        }),
+      );
+    }
+
+    const decision = parseGpsAttendanceStatusResponse(raw, actorId, companyId);
+
+    if (__DEV__) {
+      console.info(
+        "[GPS_POLICY] Status loaded",
+        JSON.stringify({
+          path,
+          actorId,
+          companyId,
+          status: decision.status,
+          policyId: decision.policy.policyId,
+          version: decision.policy.version,
+          responseType: decision.policy.responseType ?? null,
+          responseStatus: decision.policy.responseStatus,
+          requiresResponse: decision.policy.requiresResponse,
+          contentHtmlLength: decision.policy.contentHtml.length,
+        }),
+      );
+    }
+
+    return decision;
+  } catch (error) {
+    if (timeout.didTimeout()) {
+      throw new Error("The GPS policy status request timed out. Please try again.");
+    }
+    throw error;
+  } finally {
+    timeout.cleanup();
+  }
+}
+
+async function ensureGpsPolicyHtmlIfRequired(
+  decision: GpsAttendanceConsentDecision,
+  params: {
+    companyId: number;
+    actorId: number;
+    token: string | null;
+    signal?: AbortSignal;
+  },
+): Promise<GpsAttendanceConsentDecision> {
+  if (decision.status !== "REQUIRES_CONSENT" || decision.policy.contentHtml.trim()) {
+    return decision;
+  }
+
+  try {
+    const detail = await getPolicyDetail({
+      moduleName: "GPS_ATTENDANCE",
+      token: params.token,
+      companyId: params.companyId,
+      actorId: params.actorId,
+      expectedPolicyId: decision.policy.policyId,
+      expectedVersion: decision.policy.version,
+      signal: params.signal,
+    });
+
+    if (detail.contentHtml.trim()) {
+      return {
+        ...decision,
+        policy: {
+          ...decision.policy,
+          contentHtml: detail.contentHtml,
+        },
+      };
+    }
+  } catch (error) {
+    if (
+      params.signal?.aborted ||
+      error instanceof UserPolicyIdentityMismatchError ||
+      error instanceof PolicyVersionMismatchError
+    ) {
+      throw error;
+    }
+  }
+
+  throw new InvalidUserPolicyResponseError(
+    "GPS Attendance Disclosure policy content is currently unavailable. Please contact HR support.",
+  );
+}
+
+export async function checkGpsAttendanceConsentStatus(params: {
+  companyId: number;
+  actorId: number;
+  token: string | null;
+  signal?: AbortSignal;
+}): Promise<GpsAttendanceConsentDecision> {
+  const decision = await fetchGpsAttendanceConsentDecision(params);
+  return ensureGpsPolicyHtmlIfRequired(decision, params);
+}
+
+export async function submitAndVerifyGpsAttendanceConsent(params: {
+  policy: PolicyDetailItem;
+  actorId: number;
+  companyId: number;
+  token: string | null;
+  signal?: AbortSignal;
+}): Promise<SubmitGpsConsentResult> {
+  const { policy, actorId, companyId, token, signal } = params;
+
+  return orchestrateGpsConsentAcceptance(policy, {
+    submitPolicy: (targetPolicy, action) =>
+      submitUserPolicyResponse(
+        targetPolicy,
+        action,
+        actorId,
+        companyId,
+        token,
+        signal,
+      ),
+    fetchStatus: async () => {
+      const decision = await fetchGpsAttendanceConsentDecision({
+        companyId,
+        actorId,
+        token,
+        signal,
+      });
+      return ensureGpsPolicyHtmlIfRequired(decision, {
+        companyId,
+        actorId,
+        token,
+        signal,
+      });
+    },
   });
 }
 

@@ -9,6 +9,7 @@ import {
   getTeamReimbursementApprovals,
   getTeamAdvanceApprovals,
   getMyRegularisationApprovals,
+  isMissingEmployeeCredentialsError,
 } from "../api/approvals";
 import { useCompanySubscription } from "./useCompanySubscription";
 
@@ -33,6 +34,7 @@ export function useTeamApprovals() {
     queryKey: ["team-approvals", employeeId, "reporting-scope", user?.companyID, reimbursementEnabled],
     enabled: Boolean(employeeId && accessToken),
     staleTime: 30_000,
+    refetchOnMount: "always",
     retry: 1,
 
     queryFn: async () => {
@@ -82,11 +84,19 @@ export function useTeamApprovals() {
       const leaveApplications = readApprovalList(leaveResult);
       const reimbursements = readApprovalList(reimbursementResult);
       const advances = readApprovalList(advanceResult);
+      const regularisationMissingCredentials =
+        moduleAccess.regularisation &&
+        regularisationResult.status === "rejected" &&
+        isMissingEmployeeCredentialsError(regularisationResult.reason);
+      const regularisationUnavailableReason = regularisationMissingCredentials
+        ? "Regularization approvals are unavailable for this account because it is not linked to active employee workflow credentials."
+        : null;
+
       const unavailableCategories = [
         ...(moduleAccess.leave && (!canLoadTeamRequests || approvalListFailed(leaveResult)) ? ["leave"] : []),
         ...(moduleAccess.reimbursement && (!canLoadTeamRequests || approvalListFailed(reimbursementResult)) ? ["reimbursement"] : []),
         ...(moduleAccess.advance && (!canLoadTeamRequests || approvalListFailed(advanceResult)) ? ["advance"] : []),
-        ...(approvalListFailed(regularisationResult) ? ["regularisation"] : []),
+        ...(moduleAccess.regularisation && !regularisationMissingCredentials && approvalListFailed(regularisationResult) ? ["regularisation"] : []),
       ];
 
       const reporteeIds = new Set([
@@ -144,6 +154,7 @@ export function useTeamApprovals() {
         pendingAdvances,
         pendingRegularisations,
         unavailableCategories,
+        regularisationUnavailableReason,
         pendingCount:
           pendingLeave.length +
           pendingReimbursements.length +
@@ -156,12 +167,12 @@ export function useTeamApprovals() {
   const { refetch: refetchQuery } = query;
   const refetch = useCallback(async () => {
     await queryClient.invalidateQueries({
-      queryKey: employeeLeaveRequestsOptions(employeeId, accessToken).queryKey,
+      queryKey: ["leave", "requests", employeeId],
       exact: true,
       refetchType: "none",
     });
     return refetchQuery({ cancelRefetch: false });
-  }, [queryClient, employeeId, accessToken, refetchQuery]);
+  }, [queryClient, employeeId, refetchQuery]);
 
   return {
     data: query.data ?? null,

@@ -3,10 +3,13 @@ import { Tabs, type ErrorBoundaryProps } from "expo-router";
 import { Pressable, Text } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 
+import { hasEmployeeMobileAccess, isCompanyAdmin } from "../../api/auth";
+import { useAuth } from "../../auth/AuthProvider";
 import { logDiagnosticEvent } from "../../location/diagnosticLog";
 import { useTheme } from "../../theme/ThemeProvider";
 import CustomTabBar from "../../components/CustomTabBar";
 import { useCompanySubscription } from "../../hooks/useCompanySubscription";
+import { useEmployeeModuleAccess, useManagerScope } from "../../hooks/useManagerScope";
 
 function TabScreenErrorBoundary({ error, retry }: ErrorBoundaryProps) {
   const { colors } = useTheme();
@@ -97,7 +100,13 @@ export const unstable_settings = {
 };
 
 export default function TabsLayout() {
+  const { user } = useAuth();
   const { allowsRoute } = useCompanySubscription();
+  const employeeSession = hasEmployeeMobileAccess(user);
+  const { hasReportees, canUseTeamAttendance } = useManagerScope(employeeSession && allowsRoute("approvals"));
+  const { isCompanyOwner } = useEmployeeModuleAccess(employeeSession && allowsRoute("approvals"));
+  const canAccessApprovals = hasReportees || isCompanyOwner || isCompanyAdmin(user);
+
   return (
     <Tabs
       backBehavior="initialRoute"
@@ -157,6 +166,29 @@ export default function TabsLayout() {
             title: "Payout",
           }}
         />
+      </Tabs.Protected>
+
+      <Tabs.Screen name="profile" />
+      <Tabs.Screen name="privacy-and-user-policy" />
+      <Tabs.Protected guard={employeeSession && allowsRoute("notice")}>
+        <Tabs.Screen name="notice" />
+      </Tabs.Protected>
+      <Tabs.Protected guard={employeeSession && canAccessApprovals && allowsRoute("approvals")}>
+        <Tabs.Screen name="approvals" />
+      </Tabs.Protected>
+      <Tabs.Protected guard={employeeSession && hasReportees && allowsRoute("manager-roster")}>
+        <Tabs.Screen name="manager-roster" />
+      </Tabs.Protected>
+      <Tabs.Protected guard={employeeSession && allowsRoute("notifications")}>
+        <Tabs.Screen name="notifications" />
+      </Tabs.Protected>
+      <Tabs.Protected guard={employeeSession && allowsRoute("my-team") && canUseTeamAttendance}>
+        <Tabs.Screen name="my-team" />
+        <Tabs.Screen name="my-team/[category]" />
+      </Tabs.Protected>
+      <Tabs.Protected guard={employeeSession && allowsRoute("my-reportees") && hasReportees}>
+        <Tabs.Screen name="my-reportees" />
+        <Tabs.Screen name="my-reportees/[category]" />
       </Tabs.Protected>
     </Tabs>
   );

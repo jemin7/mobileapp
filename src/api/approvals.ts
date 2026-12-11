@@ -1,5 +1,10 @@
-import { apiRequest } from "./client";
+import { ApiError, apiRequest } from "./client";
 import { getEmployeeLeavePolicy, getLeaveBalance } from "./leave";
+
+export function isMissingEmployeeCredentialsError(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error ?? "");
+  return /not linked to active employee credentials/i.test(message);
+}
 
 export type ApprovalEmployee = {
   id?: number;
@@ -129,10 +134,45 @@ export function getTeamAdvanceApprovals(
 }
 
 export async function getMyRegularisationApprovals(token: string | null) {
-  const assignments = await apiRequest<WorkflowAssignment[]>(
-    "/approval-requests/my-pending",
-    { method: "GET", token },
-  );
+  let rawAssignments: unknown;
+  try {
+    rawAssignments = await apiRequest<unknown>(
+      "/approval-requests/my-pending",
+      { method: "GET", token },
+    );
+  } catch (error) {
+    if (__DEV__) {
+      console.warn(
+        "[APPROVALS] /approval-requests/my-pending failed",
+        error instanceof ApiError ? `status=${error.status}` : "status=unknown",
+        error instanceof Error ? error.message : String(error),
+      );
+    }
+    throw error;
+  }
+
+  const assignments: WorkflowAssignment[] = Array.isArray(rawAssignments)
+    ? (rawAssignments as WorkflowAssignment[])
+    : rawAssignments &&
+        typeof rawAssignments === "object" &&
+        Array.isArray((rawAssignments as { data?: unknown }).data)
+      ? ((rawAssignments as { data: WorkflowAssignment[] }).data)
+      : [];
+
+  if (__DEV__) {
+    console.info(
+      "[APPROVALS] /approval-requests/my-pending",
+      JSON.stringify({
+        isArray: Array.isArray(rawAssignments),
+        keys:
+          rawAssignments && typeof rawAssignments === "object" && !Array.isArray(rawAssignments)
+            ? Object.keys(rawAssignments as Record<string, unknown>)
+            : null,
+        count: assignments.length,
+      }),
+    );
+  }
+
   const attendanceTypes = [
     "ATTENDANCE_REGULARISATION",
     "ATTENDANCE_REGULARIZATION",
@@ -153,7 +193,7 @@ export async function getMyRegularisationApprovals(token: string | null) {
     }
   }
 
-  const regularisations = await Promise.all(
+  const settled = await Promise.allSettled(
     [...pending.values()].map(async (assignment) => {
       const request = assignment.approvalRequest;
       const step = assignment.approvalRequestStep;
@@ -162,8 +202,12 @@ export async function getMyRegularisationApprovals(token: string | null) {
         { method: "GET", token },
       );
 
-      if (!detail || detail.id !== request.subjectID ||
-          (request.subjectEmployeeID != null && detail.manageEmployeeID !== request.subjectEmployeeID)) {
+      if (
+        !detail ||
+        detail.id !== request.subjectID ||
+        (request.subjectEmployeeID != null &&
+          detail.manageEmployeeID !== request.subjectEmployeeID)
+      ) {
         return null;
       }
 
@@ -186,7 +230,19 @@ export async function getMyRegularisationApprovals(token: string | null) {
     }),
   );
 
-  return regularisations.filter((detail) => detail !== null);
+  if (__DEV__) {
+    const failures = settled.filter((r) => r.status === "rejected");
+    if (failures.length > 0) {
+      console.warn(
+        "[APPROVALS] Regularisation detail failures",
+        failures.map((f) => (f.reason instanceof Error ? f.reason.message : String(f.reason))),
+      );
+    }
+  }
+
+  return settled.flatMap((result) =>
+    result.status === "fulfilled" && result.value ? [result.value] : [],
+  );
 }
 
 export function getMyAssignedWorkflowAssignments(token: string | null) {

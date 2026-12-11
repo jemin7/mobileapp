@@ -6,7 +6,6 @@ import { useAuth } from "../auth/AuthProvider";
 import { PERSISTED_QUERY_CACHE_MAX_AGE_MS } from "../queryCachePersister";
 
 const routeModules: Partial<Record<string, MobileModule>> = {
-  "privacy-and-data-policy": "ATTENDANCE",
   notifications: "ATTENDANCE",
   calendar: "ATTENDANCE",
   approvals: "ATTENDANCE",

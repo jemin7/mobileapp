@@ -41,6 +41,7 @@ type DrawerItem = {
   icon: keyof typeof Ionicons.glyphMap;
   href: DrawerRoute;
   activePath?: string;
+  destructive?: boolean;
 };
 
 type DrawerGroup = {
@@ -130,6 +131,7 @@ const POLICY_GROUP: DrawerGroup = {
       description: "Request deletion of your account and data",
       icon: "trash-outline",
       href: "/request-account-data-deletion",
+      destructive: true,
     },
   ],
 };
@@ -327,13 +329,17 @@ export default function HomeNavigationDrawer({
                         pathname === item.href ||
                         pathname === item.activePath ||
                         pathname.startsWith(`${item.href}/`);
+                      const isDestructive = item.destructive === true;
                       return (
                         <Pressable
                           key={item.href}
                           onPress={() => openDestination(item.href)}
                           style={({ pressed }) => [
                             styles.menuItem,
-                            selected && styles.menuItemSelected,
+                            selected &&
+                              (isDestructive
+                                ? styles.menuItemDestructiveSelected
+                                : styles.menuItemSelected),
                             pressed && styles.pressed,
                           ]}
                           accessibilityRole="button"
@@ -343,6 +349,7 @@ export default function HomeNavigationDrawer({
                           <View
                             style={[
                               styles.itemIcon,
+                              isDestructive && styles.itemIconDestructive,
                               selected && styles.itemIconSelected,
                             ]}
                           >
@@ -350,7 +357,11 @@ export default function HomeNavigationDrawer({
                               name={item.icon}
                               size={18}
                               color={
-                                selected ? colors.primary : colors.textSecondary
+                                isDestructive
+                                  ? colors.danger
+                                  : selected
+                                    ? colors.primary
+                                    : colors.textSecondary
                               }
                             />
                           </View>
@@ -358,7 +369,8 @@ export default function HomeNavigationDrawer({
                           <Text
                             style={[
                               styles.itemTitle,
-                              selected && styles.itemTitleSelected,
+                              isDestructive && styles.itemTitleDestructive,
+                              selected && !isDestructive && styles.itemTitleSelected,
                             ]}
                             numberOfLines={2}
                           >
@@ -369,7 +381,7 @@ export default function HomeNavigationDrawer({
                             <Ionicons
                               name="checkmark-circle"
                               size={18}
-                              color={colors.primary}
+                              color={isDestructive ? colors.danger : colors.primary}
                             />
                           ) : null}
                         </Pressable>
@@ -599,6 +611,10 @@ function createStyles(colors: {
       backgroundColor: colors.primaryLight,
     },
 
+    menuItemDestructiveSelected: {
+      backgroundColor: colors.dangerBackground,
+    },
+
     itemIcon: {
       width: 32,
       height: 32,
@@ -606,6 +622,9 @@ function createStyles(colors: {
       alignItems: "center",
       justifyContent: "center",
       backgroundColor: colors.surfaceSecondary,
+    },
+    itemIconDestructive: {
+      backgroundColor: colors.dangerBackground,
     },
     itemIconSelected: {
       backgroundColor: colors.surface,
@@ -620,6 +639,10 @@ function createStyles(colors: {
 
     itemTitleSelected: {
       color: colors.primary,
+    },
+
+    itemTitleDestructive: {
+      color: colors.danger,
     },
 
     pressed: {

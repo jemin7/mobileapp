@@ -6,6 +6,8 @@ expo-env.d.ts
 # @end expo-cli
 
 .expo/
+/android
+/ios
 
 # Dependencies and generated bundles
 node_modules/
