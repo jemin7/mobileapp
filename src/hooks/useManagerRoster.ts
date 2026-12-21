@@ -137,6 +137,18 @@ export function useManagerRoster(loadWorkShifts: boolean, range: { from: string;
     }
   }
 
+  const refreshRoster = async () => {
+    if (!managerId || !accessToken) return;
+    const existing = queryClient.getQueryData<InfiniteData<RosterPage, string | null>>(rosterKey);
+    if (existing && existing.pages.length > 1) {
+      queryClient.setQueryData<InfiniteData<RosterPage, string | null>>(rosterKey, {
+        pages: existing.pages.slice(0, 1),
+        pageParams: existing.pageParams.slice(0, 1),
+      });
+    }
+    await directory.refetch({ cancelRefetch: false });
+  };
+
   return {
     employees: reportees,
     totalEmployees,
@@ -154,7 +166,7 @@ export function useManagerRoster(loadWorkShifts: boolean, range: { from: string;
     isFetchingMore: directory.isFetchingNextPage,
     isFetchMoreError: directory.isFetchNextPageError,
     isRefreshing: directory.isRefetching,
-    refetch: () => queryClient.resetQueries({ queryKey: rosterKey, exact: true }),
+    refetch: refreshRoster,
     checkAssignmentConflicts,
     assignMutation,
     deleteMutation,

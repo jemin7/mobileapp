@@ -146,7 +146,7 @@ type ManagedPersister = Persister & {
 
 const nativePersisterInstances = new Map<string, ManagedPersister>();
 function createNativePersister(cacheNamespace: string): ManagedPersister {
-  let pendingPayload: string | null = null;
+  let pendingClient: PersistedClient | null = null;
   let pendingWaiters: WriteWaiter[] = [];
   let writeTimer: ReturnType<typeof setTimeout> | null = null;
   let writeQueue: Promise<void> = Promise.resolve();
@@ -180,15 +180,23 @@ function createNativePersister(cacheNamespace: string): ManagedPersister {
       writeTimer = null;
     }
 
-    if (pendingPayload === null) {
+    if (pendingClient === null) {
       return writeQueue;
     }
 
-    const payload = pendingPayload;
-    pendingPayload = null;
+    const clientToPersist = pendingClient;
+    pendingClient = null;
 
     const waiters = pendingWaiters;
     pendingWaiters = [];
+
+    let payload: string;
+    try {
+      payload = JSON.stringify(clientToPersist);
+    } catch (error) {
+      waiters.forEach((waiter) => waiter.reject(error));
+      return Promise.reject(error);
+    }
 
     const operation = enqueueWrite(payload);
 
@@ -206,7 +214,7 @@ function createNativePersister(cacheNamespace: string): ManagedPersister {
       writeTimer = null;
     }
 
-    pendingPayload = null;
+    pendingClient = null;
 
     const waiters = pendingWaiters;
     pendingWaiters = [];
@@ -235,7 +243,7 @@ function createNativePersister(cacheNamespace: string): ManagedPersister {
     persistClient(client: PersistedClient): Promise<void> {
       if (disabled) return Promise.resolve();
 
-      pendingPayload = JSON.stringify(client);
+      pendingClient = client;
 
       const result = new Promise<void>((resolve, reject) => {
         pendingWaiters.push({ resolve, reject });

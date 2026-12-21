@@ -13,6 +13,16 @@ export function resolveBackendFileUrl(path?: string | null): string {
   return `${BACKEND_API_URL}${normalizedPath.startsWith("/") ? "" : "/"}${normalizedPath}`;
 }
 
+export function resolveMobileFileUrl(path?: string | null): string {
+  const value = path?.trim();
+  if (!value) return "";
+  if (/^https?:\/\//i.test(value)) return value;
+  if (!MOBILE_API_URL) return "";
+
+  const normalizedPath = value.replace(/^\/?mobile(?=\/)/, "");
+  return `${MOBILE_API_URL}${normalizedPath.startsWith("/") ? "" : "/"}${normalizedPath}`;
+}
+
 function getApiBaseUrl(path: string): string {
   const isMobileFeature = /^\/api\/mobile\/v1\/(attendance|profile|auth)(?:\/|\?|$)/.test(path);
   const baseUrl = isMobileFeature ? MOBILE_API_URL : BACKEND_API_URL;
@@ -37,6 +47,54 @@ export class ApiError extends Error {
     this.status = status;
     this.data = data;
   }
+}
+
+export function isModuleAccessDeniedError(error: unknown): boolean {
+  if (!(error instanceof ApiError) || error.status !== 403) return false;
+  if (/MODULE_ACCESS_DENIED/i.test(error.message)) return true;
+
+  if (
+    error.data &&
+    typeof error.data === "object" &&
+    "message" in error.data &&
+    typeof (error.data as { message?: unknown }).message === "string" &&
+    /MODULE_ACCESS_DENIED/i.test((error.data as { message: string }).message)
+  ) {
+    return true;
+  }
+
+  return false;
+}
+
+export function formatReadableErrorReason(
+  error: unknown,
+  fallback = "Please try again later.",
+): string {
+  if (isModuleAccessDeniedError(error)) {
+    return "This module is not enabled for your account.";
+  }
+
+  if (error instanceof ApiError) {
+    if (error.status === 401) {
+      return "Your session expired. Please sign in again.";
+    }
+    if (error.status === 403) {
+      return error.message.trim() || "You do not have permission to access this data.";
+    }
+    if (error.status >= 500) {
+      return "The server could not load this information right now. Please try again later.";
+    }
+    return error.message.trim() || fallback;
+  }
+
+  if (error instanceof Error) {
+    if (/network request failed|failed to fetch|network error|timed out|aborted/i.test(error.message)) {
+      return "Please check your internet connection and try again.";
+    }
+    return error.message.trim() || fallback;
+  }
+
+  return fallback;
 }
 
 function getApiMessage(data: unknown, fallback: string) {
@@ -106,6 +164,37 @@ async function refreshAfterUnauthorized(
 
   return refreshPromise;
 }
+
+export function getMobileNotificationsSocketConfig(): {
+  serverUrl: string;
+  path: string;
+} {
+  if (!MOBILE_API_URL) {
+    throw new Error("EXPO_PUBLIC_API_MOBILE_URL is not configured.");
+  }
+
+  const parsed = new URL(MOBILE_API_URL);
+  const basePath = parsed.pathname.replace(/\/+$/, "");
+
+  return {
+    serverUrl: parsed.origin,
+    path: `${basePath}/api/mobile/v1/notifications/socket.io`,
+  };
+}
+
+export async function renewMobileAccessToken(
+  failedToken?: string | null,
+): Promise<string | null> {
+  if (!mobileAuthHandlers) return null;
+
+  const latestToken = mobileAuthHandlers.getAccessToken();
+  if (latestToken && failedToken && latestToken !== failedToken) {
+    return latestToken;
+  }
+
+  return refreshAfterUnauthorized(failedToken ?? latestToken ?? "");
+}
+
 export async function apiRequest<T>(
   path: string,
   options: RequestOptions = {},

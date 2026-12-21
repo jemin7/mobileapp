@@ -20,6 +20,7 @@ import {
   type NativeSyntheticEvent,
   Platform,
   Pressable,
+  RefreshControl,
   StyleSheet,
   View,
 } from "react-native";
@@ -54,6 +55,7 @@ import LoadingSkeleton from "../components/LoadingSkeleton";
 import TaskParticipantsModal from "../components/TaskParticipantsModal";
 import TaskReportDialog from "../components/TaskReportDialog";
 import { useCursorList } from "../hooks/useCursorList";
+import { usePullToRefresh } from "../hooks/usePullToRefresh";
 import { useScreenActive } from "../hooks/useScreenActive";
 import {
   scrubModeratedMessagesFromCache,
@@ -268,7 +270,6 @@ export default function TaskRemarkScreen() {
   const [draft, setDraft] = useState("");
   const [statusRemarkDraft, setStatusRemarkDraft] = useState("");
   const [sendErrorMessage, setSendErrorMessage] = useState<string | null>(null);
-  const [isPullRefreshing, setIsPullRefreshing] = useState(false);
   const [currentStatus, setCurrentStatus] = useState(initialTask?.status ?? "Open");
   const [statusPickerVisible, setStatusPickerVisible] = useState(false);
   const [attachmentPickerVisible, setAttachmentPickerVisible] = useState(false);
@@ -578,21 +579,16 @@ export default function TaskRemarkScreen() {
     }
   };
 
-  const handlePullToRefresh = async () => {
-    setIsPullRefreshing(true);
-    try {
-      setHistoryStart(null);
-      shouldStickToBottomRef.current = true;
-      userInteractedWithScrollRef.current = false;
-      await Promise.allSettled([
-        chatsQuery.refetch(),
-        refetchTask({ cancelRefetch: false }),
-        refreshCommunicationStatus(),
-      ]);
-    } finally {
-      setIsPullRefreshing(false);
-    }
-  };
+  const pullToRefresh = usePullToRefresh(async () => {
+    setHistoryStart(null);
+    shouldStickToBottomRef.current = true;
+    userInteractedWithScrollRef.current = false;
+    await Promise.allSettled([
+      chatsQuery.refetch({ cancelRefetch: false }),
+      refetchTask({ cancelRefetch: false }),
+      refreshCommunicationStatus(),
+    ]);
+  });
 
   useEffect(() => {
     shouldStickToBottomRef.current = true;
@@ -918,8 +914,15 @@ export default function TaskRemarkScreen() {
                   onLoadMore={loadHistory}
                 />
               }
-              refreshing={isPullRefreshing}
-              onRefresh={() => void handlePullToRefresh()}
+              refreshControl={
+                <RefreshControl
+                  refreshing={pullToRefresh.refreshing}
+                  onRefresh={pullToRefresh.onRefresh}
+                  tintColor={colors.primary}
+                  colors={[colors.primary]}
+                  progressBackgroundColor={colors.surface}
+                />
+              }
               ListEmptyComponent={
                 chatsQuery.isLoading ? (
                   <LoadingSkeleton label="Loading task messages" variant="messages" />

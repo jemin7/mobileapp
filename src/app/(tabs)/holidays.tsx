@@ -15,6 +15,7 @@ import { AppText as Text } from "../../components/InterTypography";
 import { SafeAreaView } from "react-native-safe-area-context";
 
 import { useHolidays } from "../../hooks/useHolidays";
+import { usePullToRefresh } from "../../hooks/usePullToRefresh";
 import type { Holiday } from "../../api/holidays";
 import { useTheme } from "../../theme/ThemeProvider";
 
@@ -63,9 +64,9 @@ export default function HolidaysScreen() {
     isLoading,
     isError,
     error,
-    isRefetching,
     refetch,
   } = useHolidays();
+  const pullToRefresh = usePullToRefresh(() => refetch({ cancelRefetch: false }));
   const styles = createStyles(colors, theme === "dark");
 
   const { upcoming, past } = useMemo(() => {
@@ -98,12 +99,11 @@ export default function HolidaysScreen() {
         showsVerticalScrollIndicator={false}
         refreshControl={
           <RefreshControl
-            refreshing={isRefetching && !isLoading}
-            onRefresh={() => {
-              void refetch();
-            }}
+            refreshing={pullToRefresh.refreshing}
+            onRefresh={pullToRefresh.onRefresh}
             tintColor={colors.primary}
             colors={[colors.primary]}
+            progressBackgroundColor={colors.surface}
           />
         }
       >

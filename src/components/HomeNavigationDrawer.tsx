@@ -19,6 +19,7 @@ import { useAuth } from "../auth/AuthProvider";
 import { useEmployeeModuleAccess, useManagerScope } from "../hooks/useManagerScope";
 import { useCompanySubscription } from "../hooks/useCompanySubscription";
 import { useAttendanceSelfcare } from "../hooks/useAttendance";
+import { useEmployeePhotoUri } from "../hooks/useEmployeeProfile";
 import { useTheme } from "../theme/ThemeProvider";
 type DrawerRoute =
   | "/profile"
@@ -151,12 +152,8 @@ export default function HomeNavigationDrawer({
 
   const drawerWidth = Math.min(width * 0.84, 320);
   const [visible, setVisible] = useState(false);
-  const [photoError, setPhotoError] = useState(false);
+  const { photoUri: resolvedPhotoUri, handlePhotoError } = useEmployeePhotoUri(photoUri);
   const slideX = useRef(new Animated.Value(-320)).current;
-
-  useEffect(() => {
-    setPhotoError(false);
-  }, [photoUri]);
 
   const styles = createStyles(colors);
 
@@ -284,12 +281,12 @@ export default function HomeNavigationDrawer({
                 accessibilityLabel="View profile"
               >
                 <View style={styles.profileAvatar}>
-                  {photoUri && !photoError ? (
+                  {resolvedPhotoUri ? (
                     <Image
-                      source={{ uri: photoUri }}
+                      source={{ uri: resolvedPhotoUri }}
                       style={styles.profileImage}
                       resizeMode="cover"
-                      onError={() => setPhotoError(true)}
+                      onError={handlePhotoError}
                     />
                   ) : (
                     <Text style={styles.profileInitials}>{initials}</Text>

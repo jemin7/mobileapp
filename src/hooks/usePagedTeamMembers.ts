@@ -11,6 +11,10 @@ export function usePagedTeamMembers(scope: "team" | "reportees", searchQuery: st
   const [serverSearch, setServerSearch] = useState(search);
 
   useEffect(() => {
+    if (!search) {
+      setServerSearch("");
+      return;
+    }
     const timeout = setTimeout(() => setServerSearch(search), 250);
     return () => clearTimeout(timeout);
   }, [search]);

@@ -27,6 +27,7 @@ import {
   useCancelDeletionRequest,
   useDeletionRequestDetail,
 } from "../../hooks/useAccountDeletionRequests";
+import { usePullToRefresh } from "../../hooks/usePullToRefresh";
 import { useTheme } from "../../theme/ThemeProvider";
 
 export default function AccountDeletionRequestDetailScreen() {
@@ -51,6 +52,7 @@ export default function AccountDeletionRequestDetailScreen() {
     isRefetching,
     refetch,
   } = useDeletionRequestDetail(validId);
+  const pullToRefresh = usePullToRefresh(() => refetch({ cancelRefetch: false }));
 
   const cancelMutation = useCancelDeletionRequest();
   const cancellingRef = useRef(false);
@@ -196,10 +198,11 @@ export default function AccountDeletionRequestDetailScreen() {
           contentContainerStyle={styles.content}
           refreshControl={
             <RefreshControl
-              refreshing={isRefetching && !isLoading}
-              onRefresh={() => void refetch()}
+              refreshing={pullToRefresh.refreshing}
+              onRefresh={pullToRefresh.onRefresh}
               tintColor={colors.primary}
               colors={[colors.primary]}
+              progressBackgroundColor={colors.surface}
             />
           }
         >

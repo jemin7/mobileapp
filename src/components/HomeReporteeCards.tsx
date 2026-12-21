@@ -1,8 +1,18 @@
 import { Ionicons } from "@expo/vector-icons";
 import { Pressable, StyleSheet, View } from "react-native";
 
+import BlinkingDot from "./BlinkingDot";
 import { AppText as Text } from "./InterTypography";
-import { useManagerDirectReporteesDashboard } from "../hooks/useManagerDirectReporteesDashboard";
+import {
+  applyOffDutyStatusToReportee,
+  isReporteeAbsent,
+  isReporteeLiveIn,
+  isReporteeLiveOut,
+} from "../api/reporteesDashboard";
+import {
+  useManagerDirectReporteesDashboard,
+  useManagerOnDutyReportees,
+} from "../hooks/useManagerDirectReporteesDashboard";
 import { useTheme } from "../theme/ThemeProvider";
 
 type Colors = ReturnType<typeof useTheme>["colors"];
@@ -24,30 +34,56 @@ export default function HomeReporteeCards({
   const { colors } = useTheme();
   const styles = createStyles(colors);
   const query = useManagerDirectReporteesDashboard();
+  const onDutyQuery = useManagerOnDutyReportees();
   const dashboard = query.data;
   const summary = dashboard?.summary;
+  const onDutyCount = onDutyQuery.data?.count;
+  const onDutyIds = onDutyQuery.data?.hasMemberList
+    ? new Set(onDutyQuery.data.employees.map((employee) => employee.id))
+    : null;
+  const absentCount = dashboard
+    ? onDutyIds
+      ? dashboard.employees
+          .map((employee) => applyOffDutyStatusToReportee(employee, onDutyIds))
+          .filter(isReporteeAbsent).length
+      : summary?.absent
+    : undefined;
 
   const metrics: Metric[] = [
     {
+      icon: "log-in-outline",
+      label: "Live IN",
+      value: dashboard?.employees.filter(isReporteeLiveIn).length,
+      color: colors.success,
+      category: "checked-in",
+    },
+    {
+      icon: "log-out-outline",
+      label: "Live OUT",
+      value: dashboard?.employees.filter(isReporteeLiveOut).length,
+      color: colors.danger,
+      category: "checked-out",
+    },
+    {
       icon: "checkmark-circle-outline",
-      label: "Today's Present",
+      label: "Present",
       value: summary?.present,
       color: colors.success,
       category: "present",
     },
     {
+      icon: "person-remove-outline",
+      label: "Absent",
+      value: absentCount,
+      color: colors.danger,
+      category: "absent",
+    },
+    {
       icon: "alarm-outline",
-      label: "Today's Late",
+      label: "Late",
       value: dashboard?.employees.filter((employee) => employee.isLateArrival).length,
       color: colors.warning,
       category: "late",
-    },
-    {
-      icon: "person-remove-outline",
-      label: "Today's Absent",
-      value: summary?.absent,
-      color: colors.danger,
-      category: "absent",
     },
     {
       icon: "calendar-outline",
@@ -55,20 +91,6 @@ export default function HomeReporteeCards({
       value: summary?.onLeave,
       color: colors.primary,
       category: "on-leave",
-    },
-    {
-      icon: "log-out-outline",
-      label: "Today's Checkout",
-      value: dashboard?.employees.filter((employee) => Boolean(employee.outTime)).length,
-      color: colors.success,
-      category: "checked-out",
-    },
-    {
-      icon: "alert-circle-outline",
-      label: "Missed Checkout",
-      value: summary?.noCheckout,
-      color: colors.danger,
-      category: "missed-checkout",
     },
   ];
 
@@ -82,11 +104,22 @@ export default function HomeReporteeCards({
       >
         <Pressable style={styles.totalHeader} accessibilityRole="button" onPress={() => onSelectCategory("total")}>
           <View style={styles.totalLeft}>
-            <Text style={styles.eyebrow}>TOTAL REPORTEES</Text>
+            <Text style={styles.eyebrow} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.85}>TOTAL REPORTEES</Text>
             <Text style={styles.totalCount}>{summary?.total ?? "—"}</Text>
           </View>
-          <View style={styles.totalIcon}>
-            <Ionicons name="people-outline" size={25} color={colors.white} />
+          <View style={styles.totalRight}>
+            <View style={styles.onDutyRow}>
+              <BlinkingDot color={colors.success} size={8} />
+              <Text style={styles.onDutyLabel} numberOfLines={1}>
+                On Duty
+              </Text>
+              <Text style={styles.onDutyCount} numberOfLines={1}>
+                {onDutyCount ?? "—"}
+              </Text>
+            </View>
+            <View style={styles.totalIcon}>
+              <Ionicons name="people-outline" size={20} color={colors.white} />
+            </View>
           </View>
         </Pressable>
 
@@ -108,7 +141,10 @@ export default function HomeReporteeCards({
 
         {query.isError ? (
           <Pressable
-            onPress={() => void query.refetch()}
+            onPress={() => {
+              void query.refetch();
+              if (onDutyQuery.isError) void onDutyQuery.refetch();
+            }}
             accessibilityRole="button"
             accessibilityLabel="Retry reportee dashboard"
             style={styles.errorBar}
@@ -132,6 +168,8 @@ function MetricTile({
   styles: ReturnType<typeof createStyles>;
   onPress: () => void;
 }) {
+  const isBottomRow = metric.category === "late" || metric.category === "on-leave";
+
   return (
     <Pressable style={styles.metricCard} accessibilityRole="button" onPress={onPress}>
       <View style={styles.metricTop}>
@@ -139,10 +177,10 @@ function MetricTile({
           {metric.value ?? "—"}
         </Text>
         <View style={[styles.metricIcon, { backgroundColor: colors.primaryLight }]}>
-          <Ionicons name={metric.icon} size={16} color={metric.color} />
+          <Ionicons name={metric.icon} size={13} color={metric.color} />
         </View>
       </View>
-      <Text style={styles.metricLabel} numberOfLines={2} adjustsFontSizeToFit minimumFontScale={0.8}>
+      <Text style={[styles.metricLabel, isBottomRow && styles.bottomRowLabel]} numberOfLines={1}>
         {metric.label}
       </Text>
     </Pressable>
@@ -160,7 +198,8 @@ function createStyles(colors: Colors) {
       borderColor: colors.border,
       borderWidth: 1,
       borderRadius: 24,
-      padding: 10,
+      paddingHorizontal: 10,
+      paddingVertical: 7,
       shadowColor: colors.black,
       shadowOpacity: 0.05,
       shadowOffset: { width: 0, height: 4 },
@@ -172,45 +211,73 @@ function createStyles(colors: Colors) {
       flexDirection: "row",
       justifyContent: "space-between",
       alignItems: "center",
-      minHeight: 54,
+      minHeight: 46,
       paddingHorizontal: 12,
-      paddingVertical: 6,
-      borderRadius: 16,
+      paddingVertical: 5,
+      borderRadius: 14,
       backgroundColor: colors.primaryLight,
-      marginBottom: 6,
+      marginBottom: 4,
     },
     totalLeft: {
       flexDirection: "row",
       alignItems: "center",
       flexShrink: 1,
-      gap: 12,
+      gap: 8,
+    },
+    totalRight: {
+      flexDirection: "row",
+      alignItems: "center",
+      flexShrink: 0,
+      gap: 10,
+      marginLeft: 8,
     },
     eyebrow: {
       color: colors.primary,
       fontSize: 10,
+      lineHeight: 13,
       fontWeight: "800",
       letterSpacing: 0.4,
+      includeFontPadding: false,
       flexShrink: 1,
     },
     totalCount: {
       color: colors.textPrimary,
       fontSize: 25,
-      lineHeight: 30,
+      lineHeight: 28,
       fontWeight: "900",
+      includeFontPadding: false,
+    },
+    onDutyRow: {
+      flexDirection: "row",
+      alignItems: "center",
+      gap: 6,
+    },
+    onDutyLabel: {
+      color: colors.textPrimary,
+      fontSize: 13,
+      lineHeight: 17,
+      fontWeight: "400",
+      includeFontPadding: false,
+    },
+    onDutyCount: {
+      color: colors.textPrimary,
+      fontSize: 16,
+      lineHeight: 19,
+      fontWeight: "900",
+      includeFontPadding: false,
     },
     totalIcon: {
-      width: 36,
-      height: 36,
-      borderRadius: 11,
+      width: 32,
+      height: 32,
+      borderRadius: 10,
       justifyContent: "center",
       alignItems: "center",
       backgroundColor: colors.primary,
-      marginLeft: 8,
     },
     grid: {
       flex: 1,
       minHeight: 0,
-      gap: 5,
+      gap: 4,
     },
     metricRow: {
       flex: 1,
@@ -223,40 +290,45 @@ function createStyles(colors: Colors) {
       minWidth: 0,
       borderColor: colors.border,
       borderWidth: 1,
-      borderRadius: 12,
+      borderRadius: 11,
       backgroundColor: colors.surfaceSecondary,
       paddingHorizontal: 9,
-      paddingVertical: 6,
+      paddingVertical: 4,
       justifyContent: "space-between",
     },
     metricTop: {
       flexDirection: "row",
       justifyContent: "space-between",
-      alignItems: "flex-start",
+      alignItems: "center",
       gap: 4,
     },
     metricIcon: {
-      width: 26,
-      height: 26,
-      borderRadius: 8,
+      width: 20,
+      height: 20,
+      borderRadius: 6,
       alignItems: "center",
       justifyContent: "center",
       flexShrink: 0,
     },
     metricValue: {
       color: colors.textPrimary,
-      fontSize: 20,
-      lineHeight: 25,
+      fontSize: 25,
+      lineHeight: 28,
       fontWeight: "900",
+      includeFontPadding: false,
       flexShrink: 1,
     },
     metricLabel: {
       color: colors.textSecondary,
-      fontSize: 10,
+      fontSize: 11,
       lineHeight: 13,
       fontWeight: "700",
+      includeFontPadding: false,
     },
-    errorBar: { paddingVertical: 5, alignItems: "center" },
+    bottomRowLabel: {
+      marginBottom: 2,
+    },
+    errorBar: { paddingVertical: 4, alignItems: "center" },
     errorText: { color: colors.danger, fontSize: 11, fontWeight: "600" },
   });
 }

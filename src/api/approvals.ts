@@ -27,7 +27,8 @@ export type TeamLeaveApproval = {
   remainingSickLeave?: number | null;
   remainingCasualLeave?: number | null;
   remainingEarnedLeave?: number | null;
-  createdAt?: string;
+  createdAt?: string | null;
+  updatedAt?: string | null;
 };
 
 export type TeamReimbursementApproval = {
@@ -37,6 +38,8 @@ export type TeamReimbursementApproval = {
   date: string;
   status: string;
   taskProjectID?: number | null;
+  createdAt?: string | null;
+  updatedAt?: string | null;
   items: {
     id: number;
     reimbursementType: string;
@@ -55,6 +58,8 @@ export type TeamAdvanceApproval = {
   advanceAmount?: string | null;
   reason?: string | null;
   status: string;
+  createdAt?: string | null;
+  updatedAt?: string | null;
 };
 
 export type RegularisationApproval = {
@@ -65,6 +70,8 @@ export type RegularisationApproval = {
   actualStatus?: string | null;
   requestedStatus?: string | null;
   reason?: string | null;
+  createdAt?: string | null;
+  updatedAt?: string | null;
   approval: {
     requestID: number;
     requestStatus: string;
@@ -83,6 +90,8 @@ export type WorkflowAssignment = {
   id: number;
   approvalRequestID: number;
   status: string;
+  createdAt?: string | null;
+  updatedAt?: string | null;
   approvalRequest: {
     id: number;
     subjectType: string;
@@ -92,6 +101,8 @@ export type WorkflowAssignment = {
     status: string;
     currentStepNo: number | null;
     allowAnySameDesignationSnapshot?: boolean;
+    createdAt?: string | null;
+    updatedAt?: string | null;
   };
   approvalRequestStep: {
     id: number;
@@ -211,8 +222,28 @@ export async function getMyRegularisationApprovals(token: string | null) {
         return null;
       }
 
+      const requestRecord = request as Record<string, unknown>;
+      const assignmentRecord = assignment as Record<string, unknown>;
+      const detailRecord = detail as Record<string, unknown>;
+
       return {
         ...detail,
+        createdAt:
+          detail.createdAt ??
+          (typeof detailRecord.created_at === "string" ? detailRecord.created_at : null) ??
+          request.createdAt ??
+          (typeof requestRecord.created_at === "string" ? requestRecord.created_at : null) ??
+          assignment.createdAt ??
+          (typeof assignmentRecord.created_at === "string" ? assignmentRecord.created_at : null) ??
+          null,
+        updatedAt:
+          detail.updatedAt ??
+          (typeof detailRecord.updated_at === "string" ? detailRecord.updated_at : null) ??
+          request.updatedAt ??
+          (typeof requestRecord.updated_at === "string" ? requestRecord.updated_at : null) ??
+          assignment.updatedAt ??
+          (typeof assignmentRecord.updated_at === "string" ? assignmentRecord.updated_at : null) ??
+          null,
         approval: {
           requestID: request.id,
           requestStatus: request.status,

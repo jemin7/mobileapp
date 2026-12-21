@@ -1,4 +1,4 @@
-import { useCallback, useState } from "react";
+import { useCallback, useRef, useState } from "react";
 import { Ionicons } from "@expo/vector-icons";
 import CursorListFooter from "../../components/CursorListFooter";
 import { useStatusSwipe } from "../../hooks/useStatusSwipe";
@@ -19,6 +19,7 @@ import { SafeAreaView } from "react-native-safe-area-context";
 import { formatLeaveType } from "../../api/leave";
 import { useAttendanceSelfcare } from "../../hooks/useAttendance";
 import { useLeaveBalance, usePagedLeaveRequests } from "../../hooks/useLeave";
+import { usePullToRefresh } from "../../hooks/usePullToRefresh";
 import { useTheme } from "../../theme/ThemeProvider";
 
 type LeaveColors = {
@@ -48,7 +49,6 @@ export default function LeaveScreen() {
   const { colors } = useTheme();
 
   const [selectedFilter, setSelectedFilter] = useState<LeaveFilter>("Pending");
-  const [isPullRefreshing, setIsPullRefreshing] = useState(false);
   const { data: selfcare } = useAttendanceSelfcare();
 
   const styles = createStyles(colors);
@@ -78,6 +78,8 @@ export default function LeaveScreen() {
     isFetching: balanceFetching,
   } = useLeaveBalance(selfcare?.pwaShowLeaveBalance !== false);
 
+  const hasFocusedOnceRef = useRef(false);
+
   const refreshLeave = useCallback(async () => {
     await Promise.all([
       requestsEnabled ? refetchRequests({ cancelRefetch: false }) : undefined,
@@ -87,18 +89,20 @@ export default function LeaveScreen() {
 
   useFocusEffect(
     useCallback(() => {
+      if (!hasFocusedOnceRef.current) {
+        hasFocusedOnceRef.current = true;
+        return;
+      }
       void refreshLeave();
     }, [refreshLeave]),
   );
 
-  const handlePullRefresh = async () => {
-    setIsPullRefreshing(true);
-    try {
-      await Promise.all([refreshFirstPage(), balanceEnabled ? refetchBalance({ cancelRefetch: false }) : undefined]);
-    } finally {
-      setIsPullRefreshing(false);
-    }
-  };
+  const pullToRefresh = usePullToRefresh(() =>
+    Promise.all([
+      refreshFirstPage(),
+      balanceEnabled ? refetchBalance({ cancelRefetch: false }) : undefined,
+    ]),
+  );
 
   const today = new Date();
   const todayKey = `${today.getFullYear()}-${String(
@@ -164,10 +168,11 @@ export default function LeaveScreen() {
           scrollEventThrottle={32}
           refreshControl={
             <RefreshControl
-              refreshing={isPullRefreshing}
-              onRefresh={() => void handlePullRefresh()}
+              refreshing={pullToRefresh.refreshing}
+              onRefresh={pullToRefresh.onRefresh}
               tintColor={colors.primary}
               colors={[colors.primary]}
+              progressBackgroundColor={colors.surface}
             />
           }
         >
@@ -193,7 +198,7 @@ export default function LeaveScreen() {
               </View>
 
               {balanceLoading ? (
-                <LoadingSkeleton label="Loading leave balance" variant="metrics" count={4} />
+                <LoadingSkeleton label="Loading leave balance" variant="metrics" count={3} />
               ) : balanceError ? (
                 <StateCard
                   icon="cloud-offline-outline"

@@ -1,8 +1,12 @@
 import { Ionicons } from "@expo/vector-icons";
 import { ActivityIndicator, Pressable, StyleSheet, View } from "react-native";
 
+import BlinkingDot from "./BlinkingDot";
 import { AppText as Text } from "./InterTypography";
-import { useManagerTeamMembers } from "../hooks/useManagerTeamMembers";
+import {
+  useManagerOnDutyTeam,
+  useManagerTeamMembers,
+} from "../hooks/useManagerTeamMembers";
 import { TEAM_OPTIONS, type TeamOption } from "../teamOptions";
 import { useTheme } from "../theme/ThemeProvider";
 
@@ -21,6 +25,8 @@ export default function HomeTeamCards({ reservedHeight, onSelectCategory }: { re
   const { colors } = useTheme();
   const styles = createStyles(colors);
   const { members, isLoading, isError, error, refetch } = useManagerTeamMembers();
+  const onDutyQuery = useManagerOnDutyTeam();
+  const onDutyCount = onDutyQuery.data?.count;
 
   const total = TEAM_OPTIONS.find((option) => option.id === "total");
   const metrics = TEAM_OPTIONS.filter((option) => option.id !== "total");
@@ -41,7 +47,14 @@ export default function HomeTeamCards({ reservedHeight, onSelectCategory }: { re
             <Text style={styles.stateMessage}>
               {error instanceof Error ? error.message : "Please check your connection and try again."}
             </Text>
-            <Pressable style={styles.retryButton} onPress={() => void refetch()} accessibilityRole="button">
+            <Pressable
+              style={styles.retryButton}
+              onPress={() => {
+                void refetch();
+                if (onDutyQuery.isError) void onDutyQuery.refetch();
+              }}
+              accessibilityRole="button"
+            >
               <Text style={styles.retryText}>Try Again</Text>
             </Pressable>
           </View>
@@ -50,36 +63,52 @@ export default function HomeTeamCards({ reservedHeight, onSelectCategory }: { re
             {total ? (
               <Pressable style={styles.totalHeader} accessibilityRole="button" onPress={() => onSelectCategory(total.id)}>
                 <View style={styles.totalLeft}>
-                  <Text style={styles.eyebrow}>TOTAL TEAM MEMBERS</Text>
+                  <Text style={styles.eyebrow} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.85}>
+                    TEAM MEMBERS
+                  </Text>
                   <Text style={styles.totalCount}>{countFor(total)}</Text>
                 </View>
-                <View style={styles.totalIcon}>
-                  <Ionicons name="people-outline" size={25} color={colors.white} />
+                <View style={styles.totalRight}>
+                  <View style={styles.onDutyRow}>
+                    <BlinkingDot color={colors.success} size={8} />
+                    <Text style={styles.onDutyLabel} numberOfLines={1}>
+                      On Duty
+                    </Text>
+                    <Text style={styles.onDutyCount} numberOfLines={1}>
+                      {onDutyCount ?? "—"}
+                    </Text>
+                  </View>
+                  <View style={styles.totalIcon}>
+                    <Ionicons name="people-outline" size={20} color={colors.white} />
+                  </View>
                 </View>
               </Pressable>
             ) : null}
 
             <View style={styles.grid}>
-              {[0, 2].map((start) => (
+              {[0, 2, 4].map((start) => (
                 <View key={start} style={styles.metricRow}>
                   {metrics.slice(start, start + 2).map((option) => {
                     const label = option.id === "present"
                       ? "Today's Present"
                       : option.id === "absent"
                         ? "Today's Absent"
-                        : option.id === "checked-out"
-                          ? "Today's Checkout"
-                          : option.title;
+                        : option.title;
                     const count = countFor(option);
+                    const isBottomRow = option.id === "late" || option.id === "on-leave";
                     return (
                       <Pressable key={option.id} style={styles.metricCard} accessibilityRole="button" onPress={() => onSelectCategory(option.id)}>
                         <View style={styles.metricTop}>
-                          <Text style={styles.metricValue} numberOfLines={1}>{count}</Text>
+                          <Text style={styles.metricValue} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.75}>
+                            {count}
+                          </Text>
                           <View style={styles.metricIcon}>
-                            <Ionicons name={option.icon} size={20} color={toneColor(option.tone, colors)} />
+                            <Ionicons name={option.icon} size={13} color={toneColor(option.tone, colors)} />
                           </View>
                         </View>
-                        <Text style={styles.metricLabel} numberOfLines={2}>{label}</Text>
+                        <Text style={[styles.metricLabel, isBottomRow && styles.bottomRowLabel]} numberOfLines={1}>
+                          {label}
+                        </Text>
                       </Pressable>
                     );
                   })}
@@ -102,7 +131,8 @@ function createStyles(colors: TeamColors) {
       borderColor: colors.border,
       borderWidth: 1,
       borderRadius: 24,
-      padding: 12,
+      paddingHorizontal: 10,
+      paddingVertical: 7,
       shadowColor: colors.black,
       shadowOpacity: 0.05,
       shadowOffset: { width: 0, height: 4 },
@@ -114,52 +144,97 @@ function createStyles(colors: TeamColors) {
       flexDirection: "row",
       justifyContent: "space-between",
       alignItems: "center",
-      minHeight: 68,
-      paddingHorizontal: 14,
-      paddingVertical: 10,
-      borderRadius: 16,
+      minHeight: 46,
+      paddingHorizontal: 12,
+      paddingVertical: 5,
+      borderRadius: 14,
       backgroundColor: colors.primaryLight,
-      marginBottom: 10,
+      marginBottom: 4,
     },
-    totalLeft: { flexDirection: "row", alignItems: "center", flexShrink: 1, gap: 12 },
-    eyebrow: { color: colors.primary, fontSize: 12, fontWeight: "800", letterSpacing: 0.6, flexShrink: 1 },
-    totalCount: { color: colors.textPrimary, fontSize: 30, lineHeight: 36, fontWeight: "900" },
+    totalLeft: { flexDirection: "row", alignItems: "center", flexShrink: 1, gap: 6 },
+    totalRight: {
+      flexDirection: "row",
+      alignItems: "center",
+      flexShrink: 0,
+      gap: 8,
+      marginLeft: 8,
+    },
+    eyebrow: {
+      color: colors.primary,
+      fontSize: 10,
+      lineHeight: 13,
+      fontWeight: "800",
+      letterSpacing: 0.4,
+      includeFontPadding: false,
+      flexShrink: 1,
+    },
+    totalCount: {
+      color: colors.textPrimary,
+      fontSize: 25,
+      lineHeight: 28,
+      fontWeight: "900",
+      includeFontPadding: false,
+    },
+    onDutyRow: {
+      flexDirection: "row",
+      alignItems: "center",
+      gap: 6,
+    },
+    onDutyLabel: {
+      color: colors.textPrimary,
+      fontSize: 13,
+      lineHeight: 17,
+      fontWeight: "400",
+      includeFontPadding: false,
+    },
+    onDutyCount: {
+      color: colors.textPrimary,
+      fontSize: 16,
+      lineHeight: 19,
+      fontWeight: "900",
+      includeFontPadding: false,
+    },
     totalIcon: {
-      width: 44, height: 44, borderRadius: 14,
+      width: 32, height: 32, borderRadius: 10,
       justifyContent: "center", alignItems: "center",
-      backgroundColor: colors.primary, marginLeft: 8,
+      backgroundColor: colors.primary,
     },
-    grid: { flex: 1, minHeight: 0, gap: 8 },
-    metricRow: { flex: 1, minHeight: 0, flexDirection: "row", gap: 8 },
+    grid: { flex: 1, minHeight: 0, gap: 4 },
+    metricRow: { flex: 1, minHeight: 0, flexDirection: "row", gap: 5 },
     metricCard: {
       flex: 1,
       minWidth: 0,
       borderColor: colors.border,
       borderWidth: 1,
-      borderRadius: 15,
+      borderRadius: 11,
       backgroundColor: colors.surfaceSecondary,
-      paddingHorizontal: 12,
-      paddingVertical: 10,
+      paddingHorizontal: 9,
+      paddingVertical: 4,
       justifyContent: "space-between",
     },
     metricTop: {
       flexDirection: "row",
       justifyContent: "space-between",
-      alignItems: "flex-start",
-      gap: 6,
+      alignItems: "center",
+      gap: 4,
     },
     metricIcon: {
-      width: 34, height: 34, borderRadius: 10,
+      width: 20, height: 20, borderRadius: 6,
       alignItems: "center", justifyContent: "center",
       backgroundColor: colors.primaryLight, flexShrink: 0,
     },
     metricValue: {
-      color: colors.textPrimary, fontSize: 26,
-      lineHeight: 32, fontWeight: "900", flexShrink: 1,
+      color: colors.textPrimary, fontSize: 25,
+      lineHeight: 28, fontWeight: "900",
+      includeFontPadding: false, flexShrink: 1,
     },
     metricLabel: {
-      color: colors.textSecondary, fontSize: 12,
-      lineHeight: 17, fontWeight: "700",
+      color: colors.textSecondary, fontSize: 11,
+      lineHeight: 13, fontWeight: "700",
+      includeFontPadding: false,
+    },
+    bottomRowLabel: {
+      marginBottom: 2,
     },
     stateContainer: { flex: 1, alignItems: "center", justifyContent: "center", paddingHorizontal: 24 },
     stateTitle: { fontSize: 17, fontWeight: "800", color: colors.textPrimary, marginTop: 12, textAlign: "center" },

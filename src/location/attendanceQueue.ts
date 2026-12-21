@@ -13,6 +13,7 @@ export type NewAttendanceEvent = {
   accuracy?: number | null;
   address?: string | null;
   referenceEventId?: string | null;
+  referenceServerPunchId?: number | null;
   punchTime: string;
   timeProof: string;
   monotonicTime?: number | null;
@@ -22,6 +23,7 @@ export type AttendanceQueueEvent = {
   id: number;
   clientEventId: string;
   referenceEventId: string | null;
+  referenceServerPunchId: number | null;
   employeeId: number;
   checkType: AttendanceAction;
   latitude: number;
@@ -53,6 +55,7 @@ async function getDatabase(): Promise<SQLiteDatabase> {
           id INTEGER PRIMARY KEY AUTOINCREMENT,
           clientEventId TEXT NOT NULL UNIQUE,
           referenceEventId TEXT,
+          referenceServerPunchId INTEGER,
           employeeId INTEGER NOT NULL,
           checkType TEXT NOT NULL
             CHECK (checkType IN ('CHECK_IN', 'CHECK_OUT')),
@@ -96,6 +99,12 @@ async function getDatabase(): Promise<SQLiteDatabase> {
       if (!existingColumns.has("timeProof")) {
         await db.execAsync(
           "ALTER TABLE attendance_events ADD COLUMN timeProof TEXT",
+        );
+      }
+
+      if (!existingColumns.has("referenceServerPunchId")) {
+        await db.execAsync(
+          "ALTER TABLE attendance_events ADD COLUMN referenceServerPunchId INTEGER",
         );
       }
 
@@ -165,7 +174,13 @@ export async function saveAttendanceEvent(input: NewAttendanceEvent): Promise<{
     throw new Error("Valid GPS coordinates are required.");
   }
 
-  if (input.checkType === "CHECK_OUT" && !input.referenceEventId?.trim()) {
+  const hasLocalRef = Boolean(input.referenceEventId?.trim());
+  const hasServerRef =
+    typeof input.referenceServerPunchId === "number" &&
+    Number.isSafeInteger(input.referenceServerPunchId) &&
+    input.referenceServerPunchId > 0;
+
+  if (input.checkType === "CHECK_OUT" && !hasLocalRef && !hasServerRef) {
     throw new Error(
       "Checkout must reference its corresponding check-in event.",
     );
@@ -188,6 +203,7 @@ export async function saveAttendanceEvent(input: NewAttendanceEvent): Promise<{
     `INSERT INTO attendance_events (
       clientEventId,
       referenceEventId,
+      referenceServerPunchId,
       employeeId,
       checkType,
       latitude,
@@ -201,9 +217,10 @@ export async function saveAttendanceEvent(input: NewAttendanceEvent): Promise<{
       attempts,
       lastError,
       createdAt
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDING', 0, NULL, ?)`,
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDING', 0, NULL, ?)`,
     clientEventId,
     input.referenceEventId ?? null,
+    hasServerRef ? input.referenceServerPunchId! : null,
     input.employeeId,
     input.checkType,
     input.latitude,
@@ -288,6 +305,25 @@ export async function markAttendanceEventSyncing(id: number): Promise<void> {
     `UPDATE attendance_events
      SET status = 'SYNCING', lastError = NULL
      WHERE id = ?`,
+    id,
+  );
+}
+
+export async function updateAttendanceEventAddress(
+  id: number,
+  address: string,
+): Promise<void> {
+  const trimmed = address.trim();
+  if (!trimmed) return;
+
+  const db = await getDatabase();
+
+  await db.runAsync(
+    `UPDATE attendance_events
+     SET address = ?
+     WHERE id = ?
+       AND (address IS NULL OR TRIM(address) = '')`,
+    trimmed,
     id,
   );
 }

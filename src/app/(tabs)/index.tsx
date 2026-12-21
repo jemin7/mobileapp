@@ -2,7 +2,6 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { useQueryClient } from "@tanstack/react-query";
 import { useFocusEffect, useNavigation, useRouter } from "expo-router";
 import {
-  ActivityIndicator,
   Animated,
   Pressable,
   RefreshControl,
@@ -17,6 +16,7 @@ import { SafeAreaView } from "react-native-safe-area-context";
 
 import HomeHeader from "../../components/HomeHeader";
 import AttendanceHero from "../../components/AttendanceHero";
+import LoadingDots from "../../components/LoadingDots";
 import LoadingSkeleton from "../../components/LoadingSkeleton";
 
 import DashboardNotifications from "../../components/DashboardNotifications";
@@ -31,6 +31,7 @@ import { hasEmployeeMobileAccess, isCompanyAdmin, isMobileAdminAccount } from ".
 import { getEmployeePhotoUri } from "../../api/profile";
 import { useAuth } from "../../auth/AuthProvider";
 import { useEmployeeProfile } from "../../hooks/useEmployeeProfile";
+import { usePullToRefresh } from "../../hooks/usePullToRefresh";
 import { useTheme } from "../../theme/ThemeProvider";
 import type { BottomTabNavigationProp } from "@react-navigation/bottom-tabs";
 import type { ParamListBase } from "@react-navigation/native";
@@ -89,7 +90,7 @@ function AccountHome() {
     <SafeAreaView style={{ flex: 1, backgroundColor: colors.background, padding: 20, gap: 12 }}>
       <Text style={{ fontSize: 22, fontWeight: "700", color: colors.textPrimary }}>Home</Text>
       {isRestoringAccess ? (
-        <ActivityIndicator color={colors.primary} accessibilityLabel="Restoring session" />
+        <LoadingDots size={9} gap={7} color={colors.primary} accessibilityLabel="Restoring session" />
       ) : companyName ? (
         <Text style={{ color: colors.textSecondary }}>{companyName}</Text>
       ) : null}
@@ -111,6 +112,8 @@ function EmployeeHome() {
   const { profile } = useEmployeeProfile();
   const { hasModule, isChecking: isCheckingSubscription, isError: subscriptionError } = useCompanySubscription();
   const showDashboard = hasModule("ATTENDANCE");
+  const showDashboardRef = useRef(showDashboard);
+  showDashboardRef.current = showDashboard;
   const managerScope = useManagerScope();
   const hasReportees = showDashboard && managerScope.hasReportees;
   const canUseTeamAttendance = showDashboard && managerScope.canUseTeamAttendance;
@@ -127,62 +130,57 @@ function EmployeeHome() {
   const [isLoadingAttendance, setIsLoadingAttendance] = useState(true);
   const isScreenActive = useScreenActive();
   const queryClient = useQueryClient();
-  const pullRefreshInProgress = useRef(false);
-  const [isPullRefreshing, setIsPullRefreshing] = useState(false);
   const [activeSection, setActiveSection] = useState<HomeSection>("dashboard");
 
-  async function handlePullRefresh() {
+  const pullToRefresh = usePullToRefresh(async () => {
     const employeeId = user?.employee?.id ?? user?.id;
-    if (!employeeId || pullRefreshInProgress.current) return;
+    if (!employeeId) return;
 
-    pullRefreshInProgress.current = true;
-    setIsPullRefreshing(true);
-    try {
-      const section = hasSecondarySections ? activeSection : "dashboard";
-      const visibleRefreshes: Promise<void>[] = [];
-      const refresh = (queryKey: readonly unknown[], visible = false) => {
-        const request = queryClient.invalidateQueries(
+    const refreshes: Promise<void>[] = [];
+    const refresh = (queryKey: readonly unknown[]) => {
+      refreshes.push(
+        queryClient.invalidateQueries(
           { queryKey, exact: true },
           { cancelRefetch: false },
-        );
-        if (visible) visibleRefreshes.push(request);
-      };
+        ),
+      );
+    };
 
-      void queryClient.invalidateQueries(
+    refreshes.push(
+      queryClient.invalidateQueries(
         { queryKey: companySubscriptionKey },
         { cancelRefetch: false },
-      );
-      refresh(["employee-profile", employeeId]);
-      refresh(["manager-scope", employeeId]);
+      ),
+    );
+    refresh(["employee-profile", employeeId]);
+    refresh(["manager-scope", employeeId]);
 
-      if (showDashboard) {
-        refresh(["attendance", "today", employeeId], section === "dashboard");
-        refresh(["attendance", "selfcare", user?.employee?.id], section === "dashboard");
-        refresh(notificationTimelineKey(user?.companyID, user?.id), true);
-      }
-
-      if (hasSecondarySections) {
-        // Mark the shared dependency stale before refreshing the manager cards.
-        await queryClient.invalidateQueries({
-          queryKey: ["manager-direct-reportees", employeeId],
-          refetchType: "none",
-        });
-        if (hasReportees) {
-          refresh(["manager-direct-reportees-dashboard", employeeId], section === "reportees");
-          refresh(["leave", "requests", employeeId]);
-        }
-        if (canUseTeamAttendance) {
-          refresh(["manager-team-members", employeeId], section === "team");
-          refresh(["manager-team-late-arrivals", employeeId]);
-        }
-      }
-
-      await Promise.all(visibleRefreshes);
-    } finally {
-      pullRefreshInProgress.current = false;
-      setIsPullRefreshing(false);
+    if (showDashboard) {
+      refresh(["attendance", "today", employeeId]);
+      refresh(["attendance", "selfcare", user?.employee?.id]);
+      refresh(notificationTimelineKey(user?.companyID, user?.id));
     }
-  }
+
+    if (hasSecondarySections) {
+      // Mark the shared dependency stale before refreshing the manager cards.
+      await queryClient.invalidateQueries({
+        queryKey: ["manager-direct-reportees", employeeId],
+        refetchType: "none",
+      });
+      if (hasReportees) {
+        refresh(["manager-direct-reportees-dashboard", employeeId]);
+        refresh(["manager-on-duty-reportees", employeeId]);
+      }
+      if (canUseTeamAttendance) {
+        refresh(["manager-team-members", employeeId]);
+        refresh(["manager-on-duty-team", employeeId]);
+        refresh(["leave", "requests", employeeId]);
+        refresh(["manager-team-late-arrivals", employeeId]);
+      }
+    }
+
+    await Promise.allSettled(refreshes);
+  });
   const [visitedSections, setVisitedSections] = useState<Partial<Record<HomeSection, boolean>>>({});
   const [pageWidth, setPageWidth] = useState(0);
   const pagerRef = useRef<ScrollViewInstance>(null);
@@ -295,16 +293,17 @@ function EmployeeHome() {
 
       <ScrollView
         style={styles.sectionContent}
-        contentContainerStyle={styles.scrollContent}
+        contentContainerStyle={styles.sectionScrollContent}
+        showsVerticalScrollIndicator={false}
         alwaysBounceVertical
         nestedScrollEnabled
-        showsVerticalScrollIndicator={false}
         refreshControl={
           <RefreshControl
-            refreshing={isPullRefreshing}
-            onRefresh={() => void handlePullRefresh()}
+            refreshing={pullToRefresh.refreshing}
+            onRefresh={pullToRefresh.onRefresh}
             tintColor={colors.primary}
             colors={[colors.primary]}
+            progressBackgroundColor={colors.surface}
           />
         }
       >
@@ -387,9 +386,21 @@ function EmployeeHome() {
                   isCheckingSubscription ? (
                     <LoadingSkeleton label="Loading attendance" variant="details" />
                   ) : subscriptionError ? (
-                    <Text style={{ color: colors.textSecondary }}>
-                      Couldn’t load mobile settings. Pull down to try again.
-                    </Text>
+                    <Pressable
+                      accessibilityRole="button"
+                      onPress={pullToRefresh.onRefresh}
+                      style={({ pressed }) => [
+                        styles.subscriptionRetryCard,
+                        pressed && styles.subscriptionRetryPressed,
+                      ]}
+                    >
+                      <Text style={styles.subscriptionRetryTitle}>
+                        Couldn’t load mobile settings.
+                      </Text>
+                      <Text style={styles.subscriptionRetryAction}>
+                        Tap to try again
+                      </Text>
+                    </Pressable>
                   ) : (
                     <AttendanceHero
                       captureLocation={showDashboard && hasModule("GEO_MARKING_ATTENDANCE")}
@@ -407,7 +418,7 @@ function EmployeeHome() {
                   accessibilityElementsHidden={displayedSection !== "reportees"}
                   importantForAccessibility={displayedSection === "reportees" ? "auto" : "no-hide-descendants"}
                 >
-                  {isScreenActive && visitedSections.reportees ? (
+                  {visitedSections.reportees ? (
                     <MyReporteesSection
                       reservedHeight={pageHeights.dashboard}
                       onSelectCategory={(category) =>
@@ -424,7 +435,7 @@ function EmployeeHome() {
                   accessibilityElementsHidden={displayedSection !== "team"}
                   importantForAccessibility={displayedSection === "team" ? "auto" : "no-hide-descendants"}
                 >
-                  {isScreenActive && visitedSections.team ? (
+                  {visitedSections.team ? (
                     <MyTeamSection
                       reservedHeight={pageHeights.dashboard}
                       onSelectCategory={(category) =>
@@ -441,17 +452,19 @@ function EmployeeHome() {
             </View>
           )}
         </View>
-        {showDashboard && <DashboardNotifications
-          includeTeamNotifications={hasSecondarySections}
-          active={isScreenActive}
-          showSkeleton={
-            !isScreenActive ||
-            pageWidth === 0 ||
-            isLoadingManagerScope ||
-            isCheckingSubscription ||
-            isLoadingAttendance
-          }
-        />}
+        {showDashboard && (
+          <DashboardNotifications
+            includeTeamNotifications={hasSecondarySections}
+            active={isScreenActive}
+            showSkeleton={
+              !isScreenActive ||
+              pageWidth === 0 ||
+              isLoadingManagerScope ||
+              isCheckingSubscription ||
+              isLoadingAttendance
+            }
+          />
+        )}
       </ScrollView>
     </SafeAreaView>
   );
@@ -473,8 +486,7 @@ function createStyles(colors: ReturnType<typeof useTheme>["colors"]) {
       flex: 1,
       minHeight: 0,
     },
-
-    scrollContent: {
+    sectionScrollContent: {
       flexGrow: 1,
       paddingBottom: 12,
     },
@@ -529,6 +541,33 @@ function createStyles(colors: ReturnType<typeof useTheme>["colors"]) {
     },
     dashboardScroll: {
       paddingHorizontal: 20,
+    },
+    subscriptionRetryCard: {
+      minHeight: 56,
+      paddingHorizontal: 16,
+      paddingVertical: 14,
+      borderRadius: 14,
+      borderWidth: 1,
+      borderColor: colors.border,
+      backgroundColor: colors.surface,
+      alignItems: "center",
+      justifyContent: "center",
+      gap: 4,
+    },
+    subscriptionRetryPressed: {
+      opacity: 0.75,
+    },
+    subscriptionRetryTitle: {
+      fontSize: 14,
+      fontWeight: "600",
+      color: colors.textSecondary,
+      textAlign: "center",
+    },
+    subscriptionRetryAction: {
+      fontSize: 13,
+      fontWeight: "700",
+      color: colors.primary,
+      textAlign: "center",
     },
   });
 }

@@ -21,6 +21,7 @@ import { SafeAreaView } from "react-native-safe-area-context";
 
 import { AppText as Text } from "../../components/InterTypography";
 import { useMyLoanAdvances, useCreateMyLoanAdvance } from "../../hooks/useLoan";
+import { usePullToRefresh } from "../../hooks/usePullToRefresh";
 import { useTheme } from "../../theme/ThemeProvider";
 import EmployeeFeatureGate from "../../components/EmployeeFeatureGate";
 
@@ -56,8 +57,9 @@ function LoanScreen() {
     loadMore,
     onListScroll,
     refreshFirstPage,
-    isRefetching,
   } = useMyLoanAdvances();
+
+  const pullToRefresh = usePullToRefresh(refreshFirstPage);
 
   const createMutation = useCreateMyLoanAdvance();
 
@@ -119,7 +121,15 @@ function LoanScreen() {
           contentContainerStyle={styles.content}
           onScroll={onListScroll}
           scrollEventThrottle={32}
-          refreshControl={<RefreshControl refreshing={isRefetching && !isFetchingNextPage} onRefresh={() => void refreshFirstPage()} tintColor={colors.primary} />}
+          refreshControl={
+            <RefreshControl
+              refreshing={pullToRefresh.refreshing}
+              onRefresh={pullToRefresh.onRefresh}
+              tintColor={colors.primary}
+              colors={[colors.primary]}
+              progressBackgroundColor={colors.surface}
+            />
+          }
         >
           <View style={styles.header}>
             <Pressable

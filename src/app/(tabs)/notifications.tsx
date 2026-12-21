@@ -1,12 +1,14 @@
 
 import { Ionicons } from "@expo/vector-icons";
 import { useLocalSearchParams, useRouter } from "expo-router";
-import { useMemo } from "react";
+import { useEffect, useMemo } from "react";
 import {
   ActivityIndicator,
   Pressable,
   FlatList,
+  RefreshControl,
   StyleSheet,
+  useWindowDimensions,
   View,
 } from "react-native";
 import LoadingSkeleton from "../../components/LoadingSkeleton";
@@ -14,29 +16,23 @@ import LoadingSkeleton from "../../components/LoadingSkeleton";
 import { AppText as Text } from "../../components/InterTypography";
 import { SafeAreaView } from "react-native-safe-area-context";
 
-import type { EmployeeNotification, NotificationFeedScope } from "../../api/notifications";
+import type { NotificationFeedScope } from "../../api/notifications";
 import CursorListFooter from "../../components/CursorListFooter";
 import { useManagerScope } from "../../hooks/useManagerScope";
 import { useScreenActive } from "../../hooks/useScreenActive";
 import { useNotificationTimeline, type NotificationTimelineItem } from "../../hooks/useNotifications";
+import { useNotificationNavigation } from "../../hooks/useNotificationNavigation";
+import { usePullToRefresh } from "../../hooks/usePullToRefresh";
+import { useMobileNotifications } from "../../notifications/useMobileNotifications";
 import { useTheme } from "../../theme/ThemeProvider";
+import {
+  formatNotificationTimeVerbose,
+  getNotificationIdentityKey,
+  useRelativeTimeNowMs,
+} from "../../utils/notificationTime";
+import { getNotificationVisual } from "../../utils/notificationVisual";
 
-type NotificationColors = {
-  background: string;
-  surface: string;
-  surfaceSecondary: string;
-  textPrimary: string;
-  textSecondary: string;
-  textMuted: string;
-  border: string;
-  primary: string;
-  primaryLight: string;
-  success: string;
-  successBackground: string;
-  warning: string;
-  warningBackground: string;
-  white: string;
-};
+type NotificationColors = ReturnType<typeof useTheme>["colors"];
 
 export default function NotificationsScreen() {
   const router = useRouter();
@@ -51,13 +47,32 @@ export default function NotificationsScreen() {
       : undefined;
 
   const { colors } = useTheme();
+  const { width } = useWindowDimensions();
+  const horizontalPadding = width < 360 ? 12 : width >= 768 ? 24 : 16;
+  const contentMaxWidth = width >= 768 ? 720 : undefined;
 
   const isScreenActive = useScreenActive();
+  const nowMs = useRelativeTimeNowMs(isScreenActive);
+  const {
+    isNotificationUnread,
+    markNotificationAsRead,
+    setNotificationsScreenOpen,
+  } = useMobileNotifications();
+  const { getTargetRoute, openNotification } = useNotificationNavigation(isScreenActive);
   const { hasReportees, canUseTeamAttendance } = useManagerScope(isScreenActive && requestedScope === "all");
   const includeTeam = requestedScope === "all" && (hasReportees || canUseTeamAttendance);
   const page = useNotificationTimeline(notificationScope, includeTeam, isScreenActive);
-  const styles = createStyles(colors);
+
+  useEffect(() => {
+    setNotificationsScreenOpen(isScreenActive);
+    return () => setNotificationsScreenOpen(false);
+  }, [isScreenActive, setNotificationsScreenOpen]);
+  const styles = useMemo(
+    () => createStyles(colors, horizontalPadding, contentMaxWidth),
+    [colors, horizontalPadding, contentMaxWidth],
+  );
   const { notifications: allNotifications, isLoading, isError, error, refetch, isRefetching } = page;
+  const pullToRefresh = usePullToRefresh(page.refreshFirstPage);
 
   const feedError = useMemo(() => {
     if (error instanceof Error && error.message.trim()) return error.message;
@@ -104,19 +119,46 @@ export default function NotificationsScreen() {
 
         <FlatList
           data={allNotifications}
-          keyExtractor={(item) => JSON.stringify([item.kind, item.id, item.subjectEmployeeId])}
-          renderItem={({ item, index }) => (
-            <NotificationRow notification={item} colors={colors} isLast={index === allNotifications.length - 1} />
-          )}
+          keyExtractor={getNotificationIdentityKey}
+          maintainVisibleContentPosition={{ minIndexForVisible: 0 }}
+          renderItem={({ item }) => {
+            const canOpen = getTargetRoute(item) !== null;
+            const isUnread = isNotificationUnread(item);
+            return (
+              <NotificationRow
+                notification={item}
+                colors={colors}
+                maxWidth={contentMaxWidth}
+                nowMs={nowMs}
+                canOpen={canOpen}
+                isUnread={isUnread}
+                onPress={() => {
+                  if (canOpen) {
+                    openNotification(item, () => markNotificationAsRead(item));
+                  } else {
+                    markNotificationAsRead(item);
+                  }
+                }}
+              />
+            );
+          }}
+          ItemSeparatorComponent={() => <View style={styles.separator} />}
           showsVerticalScrollIndicator={false}
           contentContainerStyle={styles.content}
           onEndReached={page.isFetchNextPageError ? undefined : page.loadMore}
           onEndReachedThreshold={0.4}
-          onRefresh={() => void page.refreshFirstPage()}
-          refreshing={isRefetching}
+          refreshControl={
+            <RefreshControl
+              refreshing={pullToRefresh.refreshing}
+              onRefresh={pullToRefresh.onRefresh}
+              tintColor={colors.primary}
+              colors={[colors.primary]}
+              progressBackgroundColor={colors.surface}
+            />
+          }
           ListEmptyComponent={
             isLoading ? (
-            <LoadingSkeleton label="Loading notifications" count={4} />
+            <LoadingSkeleton label="Loading notifications" count={4} style={styles.skeleton} />
           ) : isError ? (
             <View style={styles.stateCard}>
               <View style={styles.stateIcon}>
@@ -180,26 +222,47 @@ export default function NotificationsScreen() {
 
 type NotificationRowProps = {
   notification: NotificationTimelineItem;
-  isLast: boolean;
   colors: NotificationColors;
+  maxWidth?: number;
+  nowMs: number;
+  canOpen: boolean;
+  isUnread: boolean;
+  onPress: () => void;
 };
 
 function NotificationRow({
   notification,
-  isLast,
   colors,
+  maxWidth,
+  nowMs,
+  canOpen,
+  isUnread,
+  onPress,
 }: NotificationRowProps) {
-  const styles = createRowStyles(colors);
+  const styles = useMemo(() => createRowStyles(colors, maxWidth), [colors, maxWidth]);
   const visual = getNotificationVisual(notification, colors);
+  const canPress = canOpen || isUnread;
 
   return (
-    <View style={[styles.row, !isLast && styles.rowBorder]}>
+    <Pressable
+      onPress={canPress ? onPress : undefined}
+      disabled={!canPress}
+      accessibilityRole={canPress ? "button" : undefined}
+      accessibilityLabel={
+        canOpen
+          ? `${isUnread ? "Unread: " : ""}Open ${notification.title}`
+          : isUnread
+            ? `Unread: ${notification.title}. Tap to mark as read`
+            : undefined
+      }
+      style={({ pressed }) => [styles.card, canPress && pressed && styles.pressed]}
+    >
       <View
-        style={[styles.iconContainer, { backgroundColor: visual.background }]}
+        style={[styles.iconContainer, { backgroundColor: visual.backgroundColor }]}
       >
         <Ionicons name={visual.icon} size={20} color={visual.color} />
       </View>
-      <View style={styles.rowContent}>
+      <View style={[styles.rowContent, isUnread && styles.rowContentUnread]}>
         <Text style={styles.title} numberOfLines={1}>
           {notification.title}
         </Text>
@@ -209,111 +272,37 @@ function NotificationRow({
         <View style={styles.timeRow}>
           <Ionicons name="time-outline" size={12} color={colors.textMuted} />
           <Text style={styles.time}>
-            {formatNotificationTime(notification.at)}
+            {formatNotificationTimeVerbose(notification.at, nowMs)}
           </Text>
         </View>
       </View>
-    </View>
+      {isUnread && (
+        <View
+          style={styles.unreadDot}
+          importantForAccessibility="no"
+          accessibilityElementsHidden
+        />
+      )}
+    </Pressable>
   );
 }
 
-function getNotificationVisual(
-  notification: EmployeeNotification,
+function createStyles(
   colors: NotificationColors,
-): {
-  icon: keyof typeof Ionicons.glyphMap;
-  background: string;
-  color: string;
-} {
-  const text =
-    `${notification.title} ${notification.body} ${notification.href ?? ""}`.toLowerCase();
-
-  if (text.includes("task")) {
-    return {
-      icon: "checkmark-circle-outline",
-      background: colors.successBackground,
-      color: colors.success,
-    };
-  }
-
-  switch (notification.kind) {
-    case "leave":
-      return {
-        icon: "calendar-outline",
-        background: colors.primaryLight,
-        color: colors.primary,
-      };
-    case "reimbursement":
-      return {
-        icon: "receipt-outline",
-        background: colors.warningBackground,
-        color: colors.warning,
-      };
-    case "payslip":
-      return {
-        icon: "wallet-outline",
-        background: colors.successBackground,
-        color: colors.success,
-      };
-    case "holiday":
-      return {
-        icon: "sunny-outline",
-        background: colors.surfaceSecondary,
-        color: colors.primary,
-      };
-    case "birthday":
-      return {
-        icon: "gift-outline",
-        background: colors.primaryLight,
-        color: colors.primary,
-      };
-    case "memo":
-      return {
-        icon: "document-text-outline",
-        background: colors.surfaceSecondary,
-        color: colors.textSecondary,
-      };
-    case "general":
-    default:
-      return {
-        icon: "notifications-outline",
-        background: colors.surfaceSecondary,
-        color: colors.textSecondary,
-      };
-  }
-}
-
-function formatNotificationTime(value: string) {
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return "";
-
-  const elapsedMinutes = Math.max(
-    0,
-    Math.floor((Date.now() - date.getTime()) / 60_000),
-  );
-  if (elapsedMinutes < 1) return "Just now";
-  if (elapsedMinutes < 60) return `${elapsedMinutes} min ago`;
-
-  const elapsedHours = Math.floor(elapsedMinutes / 60);
-  if (elapsedHours < 24)
-    return `${elapsedHours} hr${elapsedHours === 1 ? "" : "s"} ago`;
-
-  const elapsedDays = Math.floor(elapsedHours / 24);
-  if (elapsedDays === 1) return "Yesterday";
-  if (elapsedDays < 7) return `${elapsedDays} days ago`;
-
-  return date.toLocaleDateString(undefined, { month: "short", day: "numeric" });
-}
-
-function createStyles(colors: NotificationColors) {
+  horizontalPadding: number,
+  contentMaxWidth?: number,
+) {
   return StyleSheet.create({
     safeArea: { flex: 1, backgroundColor: colors.background },
     container: { flex: 1, backgroundColor: colors.background },
     header: {
+      width: "100%",
+      maxWidth: contentMaxWidth,
+      alignSelf: "center",
       minHeight: 62,
       flexDirection: "row",
       alignItems: "center",
-      paddingHorizontal: 12,
+      paddingHorizontal: horizontalPadding,
       paddingTop: 5,
       paddingBottom: 12,
       gap: 13,
@@ -328,7 +317,7 @@ function createStyles(colors: NotificationColors) {
       borderWidth: 1,
       borderColor: colors.border,
     },
-    headerCopy: { flex: 1 },
+    headerCopy: { flex: 1, minWidth: 0 },
 
     headerTitle: {
       fontSize: 20,
@@ -346,10 +335,18 @@ function createStyles(colors: NotificationColors) {
       backgroundColor: colors.primaryLight,
     },
     content: {
-      paddingHorizontal: 20,
+      paddingHorizontal: horizontalPadding,
       paddingTop: 9,
       paddingBottom: 36,
       flexGrow: 1,
+    },
+    separator: {
+      height: 10,
+    },
+    skeleton: {
+      width: "100%",
+      maxWidth: contentMaxWidth,
+      alignSelf: "center",
     },
 
     introIcon: {
@@ -369,6 +366,9 @@ function createStyles(colors: NotificationColors) {
       color: colors.textSecondary,
     },
     stateCard: {
+      width: "100%",
+      maxWidth: contentMaxWidth,
+      alignSelf: "center",
       flexGrow: 1,
       minHeight: 320,
       alignItems: "center",
@@ -428,38 +428,43 @@ function createStyles(colors: NotificationColors) {
   });
 }
 
-function createSectionStyles(colors: NotificationColors) {
+function createRowStyles(colors: NotificationColors, maxWidth?: number) {
   return StyleSheet.create({
-    panel: {
+    card: {
+      position: "relative",
+      width: "100%",
+      maxWidth,
+      alignSelf: "center",
+      minHeight: 86,
+      paddingHorizontal: 14,
+      paddingVertical: 14,
+      flexDirection: "row",
+      alignItems: "flex-start",
       backgroundColor: colors.surface,
-      borderRadius: 17,
+      borderRadius: 22,
       borderWidth: 1,
       borderColor: colors.border,
       overflow: "hidden",
     },
-  });
-}
-
-function createRowStyles(colors: NotificationColors) {
-  return StyleSheet.create({
-    row: {
-      minHeight: 86,
-      paddingHorizontal: 10,
-      paddingVertical: 10,
-      flexDirection: "row",
-      alignItems: "flex-start",
-      backgroundColor: colors.surface,
-    },
-    rowBorder: { borderBottomWidth: 1, borderBottomColor: colors.border },
     iconContainer: {
-      width: 38,
-      height: 38,
-      borderRadius: 11,
+      width: 40,
+      height: 40,
+      borderRadius: 13,
       alignItems: "center",
       justifyContent: "center",
-      marginRight: 9,
+      marginRight: 12,
     },
-    rowContent: { flex: 1, paddingRight: 8 },
+    rowContent: { flex: 1, minWidth: 0, paddingRight: 4 },
+    rowContentUnread: { paddingRight: 18 },
+    unreadDot: {
+      position: "absolute",
+      top: 12,
+      right: 12,
+      width: 9,
+      height: 9,
+      borderRadius: 4.5,
+      backgroundColor: colors.danger,
+    },
     title: {
       fontSize: 14,
       lineHeight: 20,
@@ -479,6 +484,7 @@ function createRowStyles(colors: NotificationColors) {
       marginTop: 7,
     },
     time: { fontSize: 11, color: colors.textMuted },
+    pressed: { opacity: 0.72 },
   });
 }
 

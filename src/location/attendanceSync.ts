@@ -10,7 +10,9 @@ import {
   recoverInterruptedAttendanceEvents,
   returnAttendanceEventToPending,
   markAttendanceEventRejected,
+  updateAttendanceEventAddress,
 } from "./attendanceQueue";
+import { resolveAddressFromCoordinates } from "./reverseGeocode";
 
 import { ApiError } from "../api/client";
 
@@ -65,40 +67,57 @@ async function performAttendanceSync(
     }
 
     if (event.checkType === "CHECK_OUT") {
-      if (!event.referenceEventId) {
+      const hasServerRef =
+        typeof event.referenceServerPunchId === "number" &&
+        Number.isSafeInteger(event.referenceServerPunchId) &&
+        event.referenceServerPunchId > 0;
+
+      if (event.referenceEventId) {
+        const checkIn = await getAttendanceEventByClientEventId(
+          employeeId,
+          event.referenceEventId,
+        );
+
+        if (!checkIn || checkIn.checkType !== "CHECK_IN") {
+          await markAttendanceEventRejected(
+            event.id,
+            "The referenced check-in event could not be found.",
+          );
+          continue;
+        }
+
+        if (checkIn.permanentFailure === 1) {
+          await markAttendanceEventRejected(
+            event.id,
+            `Checkout rejected because its check-in failed: ${
+              checkIn.lastError ?? "Check-in was not accepted."
+            }`,
+          );
+          continue;
+        }
+
+        // Wait until the original check-in is confirmed by the server.
+        if (checkIn.status !== "SYNCED" || !checkIn.serverPunchId) {
+          break;
+        }
+      } else if (!hasServerRef) {
         await markAttendanceEventRejected(
           event.id,
           "Checkout has no reference to its original check-in.",
         );
         continue;
       }
+    }
 
-      const checkIn = await getAttendanceEventByClientEventId(
-        employeeId,
-        event.referenceEventId,
+    let resolvedAddress = event.address?.trim() || null;
+    if (!resolvedAddress) {
+      const geocoded = await resolveAddressFromCoordinates(
+        event.latitude,
+        event.longitude,
       );
-
-      if (!checkIn || checkIn.checkType !== "CHECK_IN") {
-        await markAttendanceEventRejected(
-          event.id,
-          "The referenced check-in event could not be found.",
-        );
-        continue;
-      }
-
-      if (checkIn.permanentFailure === 1) {
-        await markAttendanceEventRejected(
-          event.id,
-          `Checkout rejected because its check-in failed: ${
-            checkIn.lastError ?? "Check-in was not accepted."
-          }`,
-        );
-        continue;
-      }
-
-      // Wait until the original check-in is confirmed by the server.
-      if (checkIn.status !== "SYNCED" || !checkIn.serverPunchId) {
-        break;
+      if (geocoded) {
+        resolvedAddress = geocoded;
+        await updateAttendanceEventAddress(event.id, geocoded).catch(() => undefined);
       }
     }
 
@@ -111,12 +130,13 @@ async function performAttendanceSync(
         {
           clientEventId: event.clientEventId,
           referenceEventId: event.referenceEventId,
+          referenceServerPunchId: event.referenceServerPunchId,
           checkType: event.checkType,
           punchTime: event.punchTime,
           latitude: event.latitude,
           longitude: event.longitude,
           accuracy: event.accuracy,
-          address: event.address,
+          address: resolvedAddress,
           timeProof: event.timeProof,
         },
         token,

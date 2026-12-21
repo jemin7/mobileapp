@@ -1,3 +1,4 @@
+import { useCallback } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
 import {
@@ -41,6 +42,7 @@ export function usePagedLeaveRequests() {
       if (!employeeId || !accessToken) throw new Error("Please sign in to load requests.");
       return getLeaveRequestPage(employeeId, accessToken, cursor, signal);
     },
+    { staleTime: 30_000 },
   );
 }
 
@@ -49,49 +51,105 @@ export function useLeaveBalance(showBalance = true) {
   const queryClient = useQueryClient();
   const employeeId = user?.employee?.id ?? null;
 
-  return useQuery({
+  const query = useQuery({
     queryKey: ["leave", "balance", employeeId],
     queryFn: async () => {
       if (!employeeId || !accessToken) {
         throw new Error("Employee information is unavailable.");
       }
 
-      const requests = await queryClient.fetchQuery({
-        ...employeeLeaveRequestsOptions(employeeId, accessToken),
-        staleTime: 0,
-      });
-      const latestApproved = requests
-        .filter((request) =>
-          request.manageEmployeeID === employeeId &&
-          ["Approved", "Accepted", "Partially Approved", "RevokePending"].includes(request.status),
-        )
-        .sort((a, b) => b.id - a.id)[0];
+      const requestsOptions = employeeLeaveRequestsOptions(employeeId, accessToken);
+      const requestsState = queryClient.getQueryState(requestsOptions.queryKey);
+      const hasFreshCachedRequests =
+        requestsState?.status === "success" &&
+        !requestsState.isInvalidated &&
+        Date.now() - requestsState.dataUpdatedAt < 30_000 &&
+        requestsState.data !== undefined;
 
-      const snapshotSick = latestApproved?.remainingSickLeave;
-      const snapshotCasual = latestApproved?.remainingCasualLeave;
-      const snapshotPrivileged = latestApproved?.remainingEarnedLeave;
-      if (snapshotSick != null && snapshotCasual != null && snapshotPrivileged != null) {
+      const readSnapshots = (requests: NonNullable<typeof requestsState>["data"]) => {
+        const latestApproved = (requests ?? [])
+          .filter(
+            (request) =>
+              request.manageEmployeeID === employeeId &&
+              ["Approved", "Accepted", "Partially Approved", "RevokePending"].includes(request.status),
+          )
+          .sort((a, b) => b.id - a.id)[0];
+
         return {
-          sick: snapshotSick,
-          casual: snapshotCasual,
-          privileged: snapshotPrivileged,
-          totalAvailable: snapshotSick + snapshotCasual + snapshotPrivileged,
+          snapshotSick: latestApproved?.remainingSickLeave,
+          snapshotCasual: latestApproved?.remainingCasualLeave,
+          snapshotPrivileged: latestApproved?.remainingEarnedLeave,
         };
+      };
+
+      const loadFallbackBalance = () =>
+        getLeaveBalance(employeeId, accessToken, () =>
+          queryClient.fetchQuery(employeeLeavePolicyOptions(employeeId, accessToken)),
+        );
+
+      const buildBalanceFromSnapshots = async (
+        snapshots: ReturnType<typeof readSnapshots>,
+        fallbackLoader: () => Promise<Awaited<ReturnType<typeof loadFallbackBalance>>>,
+      ) => {
+        const { snapshotSick, snapshotCasual, snapshotPrivileged } = snapshots;
+        if (snapshotSick != null && snapshotCasual != null && snapshotPrivileged != null) {
+          return {
+            sick: snapshotSick,
+            casual: snapshotCasual,
+            privileged: snapshotPrivileged,
+            totalAvailable: snapshotSick + snapshotCasual + snapshotPrivileged,
+          };
+        }
+
+        const fallback = await fallbackLoader();
+        const sick = snapshotSick ?? fallback.sick;
+        const casual = snapshotCasual ?? fallback.casual;
+        const privileged = snapshotPrivileged ?? fallback.privileged;
+
+        return { ...fallback, sick, casual, privileged, totalAvailable: sick + casual + privileged };
+      };
+
+      if (hasFreshCachedRequests) {
+        return buildBalanceFromSnapshots(readSnapshots(requestsState.data), loadFallbackBalance);
       }
 
-      const fallback = await getLeaveBalance(employeeId, accessToken, () =>
-        queryClient.fetchQuery(employeeLeavePolicyOptions(employeeId, accessToken)),
+      const requestsPromise = queryClient.fetchQuery(requestsOptions);
+      const fallbackPromise = loadFallbackBalance().then(
+        (value) => ({ ok: true as const, value }),
+        (error: unknown) => ({ ok: false as const, error }),
       );
-      const sick = snapshotSick ?? fallback.sick;
-      const casual = snapshotCasual ?? fallback.casual;
-      const privileged = snapshotPrivileged ?? fallback.privileged;
 
-      return { ...fallback, sick, casual, privileged, totalAvailable: sick + casual + privileged };
+      const requests = await requestsPromise;
+      return buildBalanceFromSnapshots(readSnapshots(requests), async () => {
+        const result = await fallbackPromise;
+        if (!result.ok) {
+          throw result.error;
+        }
+        return result.value;
+      });
     },
     enabled: showBalance && !!employeeId && !!accessToken,
     staleTime: 30 * 1000,
     retry: 1,
   });
+
+  const { refetch: refetchQuery } = query;
+  const refetch = useCallback(
+    async (options?: { cancelRefetch?: boolean }) => {
+      await queryClient.invalidateQueries({
+        queryKey: ["leave", "requests", employeeId],
+        exact: true,
+        refetchType: "none",
+      });
+      return refetchQuery({ cancelRefetch: options?.cancelRefetch ?? false });
+    },
+    [queryClient, employeeId, refetchQuery],
+  );
+
+  return {
+    ...query,
+    refetch,
+  };
 }
 
 export function useLeaveRequest(id: number | undefined) {

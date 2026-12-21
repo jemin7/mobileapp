@@ -504,6 +504,7 @@ export async function punchAttendance(
 export type QueuedAttendancePunchRequest = {
   clientEventId: string;
   referenceEventId?: string | null;
+  referenceServerPunchId?: number | null;
   checkType: "CHECK_IN" | "CHECK_OUT";
   punchTime: string;
   latitude: number;
@@ -534,7 +535,13 @@ export async function syncQueuedAttendancePunch(
     throw new Error("A signed server time proof is required.");
   }
 
-  if (data.checkType === "CHECK_OUT" && !data.referenceEventId?.trim()) {
+  const hasLocalRef = Boolean(data.referenceEventId?.trim());
+  const hasServerRef =
+    typeof data.referenceServerPunchId === "number" &&
+    Number.isSafeInteger(data.referenceServerPunchId) &&
+    data.referenceServerPunchId > 0;
+
+  if (data.checkType === "CHECK_OUT" && !hasLocalRef && !hasServerRef) {
     throw new Error("Checkout must reference its original check-in event.");
   }
 

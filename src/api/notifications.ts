@@ -1,12 +1,28 @@
 import { apiRequest } from "./client";
 import { readCursorPage } from "./cursorPage";
+import { stabilizeNotificationTimestamps } from "../utils/notificationTime";
 
-export async function getNotificationPage(token: string, cursor: string | null, signal: AbortSignal) {
-  const params = new URLSearchParams({ limit: "10", recentDays: "7", olderDays: "90" });
+export async function getNotificationPage(
+  token: string,
+  cursor: string | null,
+  signal: AbortSignal,
+  timeCacheKey?: string,
+) {
+  const params = new URLSearchParams({ limit: "15" });
   if (cursor) params.set("cursor", cursor);
-  return readCursorPage<EmployeeNotification>(await apiRequest<unknown>(`/emp-notifications/feed?${params}`, {
-    token, signal, cache: "no-store",
-  }));
+  const page = readCursorPage<EmployeeNotification>(
+    await apiRequest<unknown>(`/emp-notifications/feed?${params}`, {
+      token,
+      signal,
+      cache: "no-store",
+    }),
+  );
+
+  if (!timeCacheKey) return page;
+  return {
+    ...page,
+    items: await stabilizeNotificationTimestamps(page.items, timeCacheKey),
+  };
 }
 
 export type EmployeeNotificationKind =
@@ -86,4 +102,14 @@ export async function getNotificationFeed(
       token,
     },
   );
+}
+
+const UNREAD_KEY_PREFIX = "hrms_notifications_seen_v2_";
+
+export function getUnreadNotificationsStorageKey(params: {
+  companyId?: number | null;
+  userId?: number;
+  employeeId?: number;
+}) {
+  return `${UNREAD_KEY_PREFIX}${params.companyId ?? 0}_${params.userId ?? 0}_${params.employeeId ?? 0}`;
 }

@@ -37,17 +37,18 @@ export function ReimbursementReceiptLinks({
   expense,
   label = "View receipt",
 }: ReceiptPreviewProps & { receiptUrls?: string[] }) {
-  if (!receiptUrls?.length) {
-    return attachment || expense ? (
-      <ReimbursementReceiptPreview attachment={attachment} expense={expense} label={label} />
+  const validUrls = receiptUrls?.map((url) => url.trim()).filter(Boolean) ?? [];
+  if (!validUrls.length) {
+    return attachment?.trim() ? (
+      <ReimbursementReceiptPreview attachment={attachment.trim()} expense={expense} label={label} />
     ) : null;
   }
 
-  return receiptUrls.map((url, index) => (
+  return validUrls.map((url, index) => (
     <ReimbursementReceiptPreview
       key={`${url}:${index}`}
       attachment={url}
-      label={receiptUrls.length > 1 ? `${label} (${index + 1})` : label}
+      label={validUrls.length > 1 ? `${label} (${index + 1})` : label}
     />
   ));
 }

@@ -1,7 +1,8 @@
 import NetInfo from "@react-native-community/netinfo";
+import * as SecureStore from "expo-secure-store";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useRef, useState, type PropsWithChildren } from "react";
-import { ActivityIndicator, AppState, StyleSheet, View } from "react-native";
+import { AppState, StyleSheet, View } from "react-native";
 
 import { hasEmployeeMobileAccess } from "../api/auth";
 import { ApiError, BACKEND_API_URL } from "../api/client";
@@ -15,9 +16,11 @@ import {
   resolveEmployeePolicyIdentity,
   submitOutstandingUserPolicies,
 } from "../api/userPolicies";
+import LoadingDots from "../components/LoadingDots";
 import { UserPolicyModal } from "../components/UserPolicyModal";
+import { AppText as Text } from "../components/InterTypography";
 import { useTheme } from "../theme/ThemeProvider";
-import { useAuth } from "./AuthProvider";
+import { MOBILE_POLICY_CLEARANCE_KEY, useAuth } from "./AuthProvider";
 
 const USER_POLICY_RESUME_REFRESH_INTERVAL_MS = 5 * 60 * 1000;
 
@@ -52,6 +55,7 @@ export function UserPolicyGate({ children }: PropsWithChildren) {
   return (
     <EmployeeUserPolicyGate
       key={identityKey}
+      identityKey={identityKey}
       userId={user.id}
       actorId={identity.actorId}
       companyId={identity.companyId}
@@ -62,11 +66,13 @@ export function UserPolicyGate({ children }: PropsWithChildren) {
 }
 
 function EmployeeUserPolicyGate({
+  identityKey,
   userId,
   actorId,
   companyId,
   children,
 }: PropsWithChildren<{
+  identityKey: string;
   userId: number;
   actorId: number;
   companyId: number;
@@ -75,6 +81,7 @@ function EmployeeUserPolicyGate({
   const { colors } = useTheme();
   const queryClient = useQueryClient();
 
+  const [hasOfflineClearance, setHasOfflineClearance] = useState<boolean>();
   const [hasPassedInitialGate, setHasPassedInitialGate] = useState(false);
   const [modalError, setModalError] = useState("");
   const [versionResetToken, setVersionResetToken] = useState(0);
@@ -126,6 +133,26 @@ function EmployeeUserPolicyGate({
     isFetching: statusQuery.isFetching,
     refetch: statusQuery.refetch,
   };
+
+  useEffect(() => {
+    let cancelled = false;
+    void SecureStore.getItemAsync(MOBILE_POLICY_CLEARANCE_KEY)
+      .catch(() => null)
+      .then((savedIdentity) => {
+        if (!cancelled) setHasOfflineClearance(savedIdentity === identityKey);
+      });
+    return () => { cancelled = true; };
+  }, [identityKey]);
+
+  useEffect(() => {
+    if (!policyStatus) return;
+    const cleared = policyStatus.requiresAcceptance === false;
+    setHasOfflineClearance(cleared);
+    const save = cleared
+      ? SecureStore.setItemAsync(MOBILE_POLICY_CLEARANCE_KEY, identityKey)
+      : SecureStore.deleteItemAsync(MOBILE_POLICY_CLEARANCE_KEY);
+    void save.catch(() => undefined);
+  }, [identityKey, policyStatus]);
 
   // Unlock app entry once backend confirms no acceptance is required.
   useEffect(() => {
@@ -211,18 +238,33 @@ function EmployeeUserPolicyGate({
     statusQuery.isPaused ||
     isPolicyNetworkError(statusQuery.error);
 
+  const passedInitialGate =
+    hasPassedInitialGate || policyStatus?.requiresAcceptance === false;
+
   const isInitialPending =
-    !hasPassedInitialGate &&
+    !passedInitialGate &&
     (isRestoringAccess ||
-      (statusQuery.status === "pending" && statusQuery.isFetching && !policyStatus));
+      (offline && hasOfflineClearance === undefined) ||
+      (!offline && statusQuery.status === "pending" && !policyStatus));
+
+  if (offline && !policyStatus && !isInitialPending && !passedInitialGate) {
+    return hasOfflineClearance ? <>{children}</> : (
+      <View style={[styles.loadingScreen, { backgroundColor: colors.background }]}>
+        <Text style={[styles.offlineMessage, { color: colors.textPrimary }]}>
+          Connect to the internet to verify your session.
+        </Text>
+      </View>
+    );
+  }
 
   if (isInitialPending) {
     return (
       <View style={[styles.loadingScreen, { backgroundColor: colors.background }]}>
-        <ActivityIndicator
-          size="large"
-          accessibilityLabel="Checking user policies"
+        <LoadingDots
+          size={11}
+          gap={9}
           color={colors.primary}
+          accessibilityLabel="Checking user policies"
         />
       </View>
     );
@@ -238,7 +280,7 @@ function EmployeeUserPolicyGate({
 
   const showModal =
     requiresAcceptance ||
-    (!hasPassedInitialGate && (!policyStatus || Boolean(resolvedError)));
+    (!passedInitialGate && (!policyStatus || Boolean(resolvedError)));
 
   async function handleAccept() {
     if (!accessToken || !policyStatus) return;
@@ -279,7 +321,7 @@ function EmployeeUserPolicyGate({
 
   return (
     <>
-      {hasPassedInitialGate ? children : null}
+      {passedInitialGate ? children : null}
       <UserPolicyModal
         visible={showModal}
         policies={policyStatus?.data ?? []}
@@ -296,6 +338,10 @@ function EmployeeUserPolicyGate({
 }
 
 const styles = StyleSheet.create({
+  offlineMessage: {
+    paddingHorizontal: 24,
+    textAlign: "center",
+  },
   loadingScreen: {
     flex: 1,
     alignItems: "center",

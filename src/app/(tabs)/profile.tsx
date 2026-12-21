@@ -5,22 +5,21 @@ import {
   Alert,
   Image,
   Pressable,
+  RefreshControl,
   ScrollView,
   StyleSheet,
   View,
 } from "react-native";
 import LoadingSkeleton from "../../components/LoadingSkeleton";
-import { useEffect, useState } from "react";
-import {
-  getEmployeePhotoUri,
-  uploadEmployeeProfilePhoto,
-} from "../../api/profile";
+import { useState } from "react";
+import { uploadEmployeeProfilePhoto } from "../../api/profile";
 
 import { AppText as Text } from "../../components/InterTypography";
 import { SafeAreaView } from "react-native-safe-area-context";
 import * as ImagePicker from "expo-image-picker";
 import { useAuth } from "../../auth/AuthProvider";
-import { useEmployeeProfile } from "../../hooks/useEmployeeProfile";
+import { useEmployeePhotoUri, useEmployeeProfile } from "../../hooks/useEmployeeProfile";
+import { usePullToRefresh } from "../../hooks/usePullToRefresh";
 import { useTheme } from "../../theme/ThemeProvider";
 
 function getName(profile: any, user: any): string {
@@ -54,15 +53,11 @@ export default function ProfileScreen() {
   const { user, accessToken } = useAuth();
 
   const { profile, isLoading, error, refetch } = useEmployeeProfile();
-  const photoUri = getEmployeePhotoUri(profile?.employeePhotoUrl);
+  const { photoUri, handlePhotoError } = useEmployeePhotoUri(profile?.employeePhotoUrl);
+  const pullToRefresh = usePullToRefresh(() => refetch({ cancelRefetch: false }));
 
   const [isUploadingPhoto, setIsUploadingPhoto] = useState(false);
-  const [photoError, setPhotoError] = useState(false);
   const styles = createStyles(colors);
-
-  useEffect(() => {
-    setPhotoError(false);
-  }, [photoUri]);
 
   const handleBack = () => {
     if (router.canGoBack()) {
@@ -144,6 +139,15 @@ export default function ProfileScreen() {
       <ScrollView
         showsVerticalScrollIndicator={false}
         contentContainerStyle={styles.content}
+        refreshControl={
+          <RefreshControl
+            refreshing={pullToRefresh.refreshing}
+            onRefresh={pullToRefresh.onRefresh}
+            tintColor={colors.primary}
+            colors={[colors.primary]}
+            progressBackgroundColor={colors.surface}
+          />
+        }
       >
         <View style={styles.header}>
           <Pressable
@@ -195,7 +199,7 @@ export default function ProfileScreen() {
             accessibilityRole="button"
             accessibilityLabel="Change profile photo"
           >
-            {photoUri && !photoError ? (
+            {photoUri ? (
               <Image
                 source={{ uri: photoUri }}
                 style={styles.avatar}
@@ -204,7 +208,7 @@ export default function ProfileScreen() {
                   if (__DEV__) {
                     console.warn("[PROFILE] ProfileScreen photo load error", photoUri, event.nativeEvent?.error);
                   }
-                  setPhotoError(true);
+                  handlePhotoError();
                 }}
               />
             ) : (

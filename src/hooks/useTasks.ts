@@ -1,3 +1,4 @@
+import { useEffect } from "react";
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient, type InfiniteData } from "@tanstack/react-query";
 import {
   createTask,
@@ -13,6 +14,7 @@ import {
 import { useAuth } from "../auth/AuthProvider";
 import { useAttendanceSelfcare } from "./useAttendance";
 import { useScreenActive } from "./useScreenActive";
+import { ApiError } from "../api/client";
 import { useCompanySubscription, useRequestPlanCheck } from "./useCompanySubscription";
 import { isSiteVisitTaskType } from "../api/tasks";
 
@@ -33,6 +35,8 @@ type UseTasksOptions = {
   limit?: number;
   assignedToMe?: boolean;
   enabled?: boolean;
+  includeStatusCounts?: boolean;
+  loadAllPages?: boolean;
 };
 
 export function useTasks(options: UseTasksOptions = {}) {
@@ -85,20 +89,46 @@ export function useTasks(options: UseTasksOptions = {}) {
 
     staleTime: 30 * 1000,
 
-    retry: 1,
+    retry: (failureCount, error) =>
+      !(error instanceof ApiError && (error.status === 401 || error.status === 403)) &&
+      failureCount < 1,
   });
 
   const pages = query.data?.pages ?? [];
   const firstPage = pages[0];
   const items = [...new Map(pages.flatMap((page) => page.items.map((item) => [String(item.id), item] as const))).values()]
     .filter((item) => showSiteVisits || !isSiteVisitTaskType(item.taskType));
+  const serverStatusCounts = showSiteVisits ? firstPage?.statusCounts : undefined;
+  const { fetchNextPage, hasNextPage, isFetching, isFetchNextPageError } = query;
+  const shouldCollectStatusCounts = Boolean(
+    options.includeStatusCounts && !status && firstPage && !serverStatusCounts,
+  );
+
+  const shouldLoadAllPages = options.enabled !== false &&
+    (options.loadAllPages || shouldCollectStatusCounts);
+
+  useEffect(() => {
+    if (shouldLoadAllPages && isScreenActive && hasNextPage && !isFetching && !isFetchNextPageError) {
+      void fetchNextPage({ cancelRefetch: false });
+    }
+  }, [shouldLoadAllPages, isScreenActive, hasNextPage, isFetching, isFetchNextPageError, fetchNextPage]);
+
+  let statusCounts = serverStatusCounts;
+  if (options.includeStatusCounts && !status && firstPage && !hasNextPage) {
+    const counts: Record<string, number> = Object.create(null);
+    for (const item of items) {
+      if (item.status) counts[item.status] = (counts[item.status] ?? 0) + 1;
+    }
+    statusCounts = counts;
+  }
+
   return {
     ...query,
     data: options.enabled !== false && firstPage ? {
       ...firstPage,
       items,
       total: showSiteVisits ? firstPage.total : items.length,
-      statusCounts: showSiteVisits ? firstPage.statusCounts : undefined,
+      statusCounts,
     } : undefined,
   };
 }

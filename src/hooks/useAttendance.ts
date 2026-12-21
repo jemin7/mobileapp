@@ -166,11 +166,19 @@ export function usePunchAttendance() {
       return punchAttendance(data, accessToken);
     },
 
-    onSuccess: () => {
-      void Promise.all([
-        queryClient.invalidateQueries({
+    onSuccess: async () => {
+      try {
+        await queryClient.invalidateQueries({
           queryKey: ["attendance", "today"],
-        }),
+        });
+      } catch (invalidateError: unknown) {
+        console.warn(
+          "Could not refresh attendance today after punch:",
+          invalidateError,
+        );
+      }
+
+      void Promise.all([
         queryClient.invalidateQueries({
           queryKey: ["attendance", "history"],
         }),
@@ -179,7 +187,7 @@ export function usePunchAttendance() {
         }),
       ]).catch((invalidateError: unknown) => {
         console.warn(
-          "Could not refresh attendance after punch:",
+          "Could not refresh attendance history after punch:",
           invalidateError,
         );
       });

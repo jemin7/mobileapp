@@ -12,12 +12,15 @@ export function getAttendanceStatusColors(colors: Colors, label?: string | null,
   ) {
     return { color: colors.warning, backgroundColor: colors.warningBackground };
   }
-  if (status === "ABSENT" || display === "absent") {
+  if (
+    ["ABSENT", "CHECKED_OUT"].includes(status) ||
+    ["absent", "checked out"].includes(display)
+  ) {
     return { color: colors.danger, backgroundColor: colors.dangerBackground };
   }
   if (
-    ["PRESENT", "OT", "CHECKED_IN", "CHECKED_OUT"].includes(status) ||
-    ["present", "checked in", "checked out"].includes(display)
+    ["PRESENT", "OT", "CHECKED_IN"].includes(status) ||
+    ["present", "checked in"].includes(display)
   ) {
     return { color: colors.success, backgroundColor: colors.successBackground };
   }
@@ -26,6 +29,9 @@ export function getAttendanceStatusColors(colors: Colors, label?: string | null,
     ["on leave", "weekly off", "week off", "holiday", "regularized", "regularised"].includes(display)
   ) {
     return { color: colors.primary, backgroundColor: colors.primaryLight };
+  }
+  if (status === "OFF_DUTY" || display === "off duty") {
+    return { color: colors.textSecondary, backgroundColor: colors.surfaceSecondary };
   }
   return { color: colors.textSecondary, backgroundColor: colors.surfaceSecondary };
 }

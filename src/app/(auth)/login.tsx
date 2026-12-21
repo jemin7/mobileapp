@@ -1,11 +1,9 @@
 import { Ionicons } from "@expo/vector-icons";
 import { useRouter } from "expo-router";
-import { Fragment, useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, Fragment } from "react";
 import {
-  ActivityIndicator,
   Alert,
   Dimensions,
-  findNodeHandle,
   Image,
   Keyboard,
   KeyboardAvoidingView,
@@ -19,12 +17,14 @@ import {
   View,
   type ScrollViewInstance,
   type TextInputInstance,
+  type ViewInstance,
 } from "react-native";
-import { SafeAreaView } from "react-native-safe-area-context";
+import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
 import {
   AppText as Text,
   AppTextInput as TextInput,
 } from "../../components/InterTypography";
+import LoadingDots from "../../components/LoadingDots";
 import { ApiError } from "../../api/client";
 import { useAuth } from "../../auth/AuthProvider";
 
@@ -50,8 +50,13 @@ async function openLegalLink(url: string) {
 export default function LoginScreen() {
   const router = useRouter();
   const { signIn, isLoading, isAuthenticated } = useAuth();
+  const insets = useSafeAreaInsets();
+  const usernameBoxRef = useRef<ViewInstance>(null);
+  const passwordBoxRef = useRef<ViewInstance>(null);
   const passwordInputRef = useRef<TextInputInstance>(null);
   const scrollRef = useRef<ScrollViewInstance>(null);
+  const scrollOffsetRef = useRef(0);
+  const keyboardMetricsRef = useRef<{ height: number; screenY: number } | null>(null);
   const { height, width, fontScale } = useWindowDimensions();
   // Android resizes the app window for the keyboard. Use the display height
   // for layout breakpoints so that opening the keyboard keeps the same sizes.
@@ -69,33 +74,85 @@ export default function LoginScreen() {
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [error, setError] = useState("");
   const [focusedField, setFocusedField] = useState<FocusedField>(null);
+  const [keyboardHeight, setKeyboardHeight] = useState(0);
+  const [currentViewportHeight, setCurrentViewportHeight] = useState(0);
+  const [restViewportHeight, setRestViewportHeight] = useState(0);
 
-  useEffect(() => {
-    if (focusedField !== "password") return;
+  const revealFocusedInput = (field: FocusedField) => {
+    const targetRef =
+      field === "password"
+        ? passwordBoxRef
+        : field === "username"
+          ? usernameBoxRef
+          : null;
+    const metrics = keyboardMetricsRef.current;
+    if (!targetRef?.current || !metrics || metrics.height <= 0) return;
 
-    let frame: number | undefined;
-    const revealPassword = () => {
-      if (frame !== undefined) cancelAnimationFrame(frame);
-      frame = requestAnimationFrame(() => {
-        if (!passwordInputRef.current?.isFocused()) return;
-        const inputHandle = findNodeHandle(passwordInputRef.current);
-        if (typeof inputHandle === "number") {
-          scrollRef.current?.scrollResponderScrollNativeHandleToKeyboard(inputHandle, 16, true);
+    const scrollView = scrollRef.current;
+    const target = targetRef.current;
+    if (!scrollView) return;
+
+    scrollView.measureInWindow((_sx, sy, _sw, sh) => {
+      target.measureInWindow((_tx, ty, _tw, th) => {
+        const unshrunkHeight = restViewportHeight > 0 ? restViewportHeight : sh;
+        const keyboardTopFromWindow =
+          sy + unshrunkHeight + insets.bottom - metrics.height;
+        const keyboardTopY =
+          metrics.screenY > 0
+            ? Math.min(metrics.screenY, keyboardTopFromWindow)
+            : keyboardTopFromWindow;
+
+        const overlap = ty + th + 16 - keyboardTopY;
+        if (overlap > 1) {
+          scrollView.scrollTo({
+            y: Math.max(0, scrollOffsetRef.current + overlap),
+            animated: true,
+          });
         }
       });
-    };
+    });
+  };
 
-    const subscription = Keyboard.addListener("keyboardDidShow", revealPassword);
-    // Moving from username to password may reuse an already visible keyboard.
-    if (Keyboard.isVisible()) revealPassword();
+  useEffect(() => {
+    const showSub = Keyboard.addListener("keyboardDidShow", (event) => {
+      const nextHeight = Math.max(0, event.endCoordinates?.height ?? 0);
+      const nextScreenY = event.endCoordinates?.screenY ?? 0;
+      keyboardMetricsRef.current = { height: nextHeight, screenY: nextScreenY };
+      setKeyboardHeight(nextHeight);
+    });
+
+    const hideSub = Keyboard.addListener("keyboardDidHide", () => {
+      keyboardMetricsRef.current = null;
+      setKeyboardHeight(0);
+      if (scrollOffsetRef.current > 0) {
+        scrollRef.current?.scrollTo({ y: 0, animated: true });
+      }
+    });
 
     return () => {
-      subscription.remove();
-      if (frame !== undefined) cancelAnimationFrame(frame);
+      showSub.remove();
+      hideSub.remove();
     };
-  }, [focusedField]);
+  }, []);
 
-  const canSubmit = username.trim().length > 0 && password.length > 0 && !isSubmitting;
+  useEffect(() => {
+    if (!focusedField || keyboardHeight <= 0) return;
+
+    let innerFrame: number | undefined;
+    const outerFrame = requestAnimationFrame(() => {
+      innerFrame = requestAnimationFrame(() => {
+        revealFocusedInput(focusedField);
+      });
+    });
+
+    return () => {
+      cancelAnimationFrame(outerFrame);
+      if (innerFrame !== undefined) cancelAnimationFrame(innerFrame);
+    };
+  }, [focusedField, keyboardHeight, currentViewportHeight]);
+
+  const hasCredentials = username.trim().length > 0 && password.length > 0;
+  const canSubmit = hasCredentials && !isSubmitting;
 
   async function handleLogin() {
     if (!canSubmit) return;
@@ -120,6 +177,12 @@ export default function LoginScreen() {
 
   const logoSize = mini ? 72 : compact ? 88 : 112;
 
+  const shrunkBy = Math.max(0, restViewportHeight - currentViewportHeight);
+  const extraBottomSpace =
+    Platform.OS === "android" && keyboardHeight > 0
+      ? Math.max(0, keyboardHeight - shrunkBy)
+      : 0;
+
   return (
     <SafeAreaView style={styles.safeArea} edges={["top", "left", "right", "bottom"]}>
       <KeyboardAvoidingView
@@ -133,10 +196,27 @@ export default function LoginScreen() {
             styles.scrollContent,
             { paddingHorizontal: tabletWidth ? 28 : 20 },
           ]}
+          onLayout={(event) => {
+            const nextHeight = event.nativeEvent.layout.height;
+            setCurrentViewportHeight(nextHeight);
+            if (keyboardHeight === 0) {
+              setRestViewportHeight(nextHeight);
+            }
+          }}
+          onScroll={(event) => {
+            scrollOffsetRef.current = event.nativeEvent.contentOffset.y;
+          }}
+          scrollEventThrottle={16}
           keyboardShouldPersistTaps="handled"
           keyboardDismissMode="on-drag"
           showsVerticalScrollIndicator={false}
         >
+          <View
+            style={[
+              styles.pageFrame,
+              restViewportHeight > 0 ? { minHeight: restViewportHeight - 26 } : null,
+            ]}
+          >
           <View style={styles.mainArea}>
             <View style={styles.formWidth}>
               <View style={[styles.brand, { marginBottom: mini ? 14 : compact ? 20 : 28 }]}>
@@ -172,6 +252,7 @@ export default function LoginScreen() {
               <View style={[styles.fieldGroup, { marginBottom: compact ? 14 : 18 }]}>
                 <Text style={styles.label}>Username or email</Text>
                 <View
+                  ref={usernameBoxRef}
                   style={[
                     styles.inputContainer,
                     focusedField === "username" && styles.inputFocused,
@@ -213,6 +294,7 @@ export default function LoginScreen() {
               <View style={[styles.fieldGroup, { marginBottom: compact ? 16 : 22 }]}>
                 <Text style={styles.label}>Password</Text>
                 <View
+                  ref={passwordBoxRef}
                   style={[
                     styles.inputContainer,
                     focusedField === "password" && styles.inputFocused,
@@ -248,6 +330,7 @@ export default function LoginScreen() {
                   />
                   <Pressable
                     onPress={() => setShowPassword((value) => !value)}
+                    disabled={isSubmitting}
                     style={styles.eyeButton}
                     accessibilityRole="button"
                     accessibilityLabel={showPassword ? "Hide password" : "Show password"}
@@ -267,23 +350,23 @@ export default function LoginScreen() {
                 disabled={!canSubmit}
                 style={({ pressed }) => [
                   styles.signInButton,
-                  !canSubmit && styles.signInDisabled,
+                  isSubmitting && styles.signInLoading,
+                  !hasCredentials && !isSubmitting && styles.signInDisabled,
                   pressed && canSubmit && styles.pressed,
                 ]}
                 accessibilityRole="button"
-                accessibilityLabel="Sign in"
+                accessibilityLabel={isSubmitting ? "Signing in" : "Sign in"}
                 accessibilityState={{ disabled: !canSubmit, busy: isSubmitting }}
               >
                 {isSubmitting ? (
-                  <>
-                    <ActivityIndicator color="#FFFFFF" size="small" />
-                    <Text style={styles.signInText}>Signing in…</Text>
-                  </>
+                  <LoadingDots
+                    color="#FFFFFF"
+                    size={9}
+                    gap={8}
+                    accessibilityLabel="Signing in"
+                  />
                 ) : (
-                  <>
-                    <Text style={styles.signInText}>Sign in</Text>
-                    <Ionicons name="arrow-forward" size={20} color="#FFFFFF" />
-                  </>
+                  <Text style={styles.signInText}>Sign in</Text>
                 )}
               </Pressable>
 
@@ -315,6 +398,10 @@ export default function LoginScreen() {
           <Text style={styles.copyright}>
             © 2026 EN-Time HR · Product by Electrohelps Networks Pvt Ltd
           </Text>
+          </View>
+          {extraBottomSpace > 0 ? (
+            <View style={{ height: extraBottomSpace }} accessible={false} />
+          ) : null}
         </ScrollView>
       </KeyboardAvoidingView>
     </SafeAreaView>
@@ -325,6 +412,7 @@ const styles = StyleSheet.create({
   flex: { flex: 1 },
   safeArea: { flex: 1, backgroundColor: "#FFFFFF" },
   scrollContent: { flexGrow: 1, paddingTop: 12, paddingBottom: 14 },
+  pageFrame: { flexGrow: 1 },
   mainArea: { flexGrow: 1, width: "100%", alignItems: "center", paddingVertical: 12 },
   formWidth: { width: "100%", maxWidth: 440 },
   brand: { alignItems: "center" },
@@ -402,6 +490,7 @@ const styles = StyleSheet.create({
     gap: 10,
     backgroundColor: "#3F84EE",
   },
+  signInLoading: { backgroundColor: "#2E6FD8" },
   signInDisabled: { opacity: 0.55 },
   signInText: { color: "#FFFFFF", fontSize: 16, fontWeight: "800" },
   forgotButton: {

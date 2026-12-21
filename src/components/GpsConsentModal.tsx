@@ -2,7 +2,6 @@ import { Ionicons } from "@expo/vector-icons";
 import { StatusBar } from "expo-status-bar";
 import { useEffect, useRef, useState } from "react";
 import {
-  ActivityIndicator,
   Modal,
   Pressable,
   ScrollView,
@@ -18,6 +17,7 @@ import {
 } from "../api/userPolicies";
 import { useTheme } from "../theme/ThemeProvider";
 import { AppText as Text } from "./InterTypography";
+import LoadingDots from "./LoadingDots";
 import { UserPolicyHtmlBody } from "./UserPolicyList";
 
 const GPS_CONSENT_CHECKBOX_LABEL =
@@ -277,7 +277,7 @@ export function GpsConsentModal({
 
                 <Pressable
                   accessibilityRole="button"
-                  accessibilityLabel="I Agree & Continue"
+                  accessibilityLabel={busy ? "Saving agreement" : "I Agree & Continue"}
                   accessibilityState={{ disabled: !canSubmit, busy }}
                   disabled={!canSubmit}
                   onPress={() => void handleConfirm()}
@@ -285,22 +285,17 @@ export function GpsConsentModal({
                     styles.primaryButton,
                     {
                       backgroundColor: colors.primary,
-                      opacity: canSubmit ? (pressed ? 0.85 : 1) : 0.45,
+                      opacity: busy ? 1 : canSubmit ? (pressed ? 0.85 : 1) : 0.45,
                     },
                   ]}
                 >
                   {busy ? (
-                    <View style={styles.buttonLoadingRow}>
-                      <ActivityIndicator color={colors.white} size="small" />
-                      <Text
-                        style={[styles.primaryButtonLabel, { color: colors.white }]}
-                        numberOfLines={1}
-                        adjustsFontSizeToFit
-                        minimumFontScale={0.85}
-                      >
-                        Saving…
-                      </Text>
-                    </View>
+                    <LoadingDots
+                      color={colors.white}
+                      size={8}
+                      gap={7}
+                      accessibilityLabel="Saving agreement"
+                    />
                   ) : (
                     <Text
                       style={[styles.primaryButtonLabel, { color: colors.white }]}
@@ -472,11 +467,6 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
     paddingHorizontal: 12,
-  },
-  buttonLoadingRow: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 7,
   },
   primaryButtonLabel: {
     fontSize: 13.5,

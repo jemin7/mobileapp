@@ -11,7 +11,36 @@ import {
   type TeamActivityScope,
 } from "../api/notifications";
 import { useAuth } from "../auth/AuthProvider";
+import {
+  getNotificationIdentityKey,
+  getNotificationTimeCacheKey,
+  parseNotificationTimestampMs,
+} from "../utils/notificationTime";
 import { useCursorList } from "./useCursorList";
+
+function compareNotifications(
+  a: NotificationTimelineItem,
+  b: NotificationTimelineItem,
+): number {
+  const timeDiff =
+    parseNotificationTimestampMs(b.at) - parseNotificationTimestampMs(a.at);
+  if (timeDiff !== 0) return timeDiff;
+
+  const kindDiff = a.kind.localeCompare(b.kind);
+  if (kindDiff !== 0) return kindDiff;
+
+  const aStr = String(a.id);
+  const bStr = String(b.id);
+  if (/^\d+$/.test(aStr) && /^\d+$/.test(bStr)) {
+    const numDiff = Number(bStr) - Number(aStr);
+    if (numDiff !== 0) return numDiff;
+  }
+
+  const idDiff = bStr.localeCompare(aStr);
+  if (idDiff !== 0) return idDiff;
+
+  return (a.subjectEmployeeId ?? 0) - (b.subjectEmployeeId ?? 0);
+}
 
 export function useNotifications(scope?: NotificationFeedScope, enabled = true, olderDays = 90) {
   const { user, accessToken } = useAuth();
@@ -45,13 +74,15 @@ export function useNotificationTimeline(
   enabled = true,
 ) {
   const { user, accessToken } = useAuth();
+  const timeCacheKey = getNotificationTimeCacheKey(user?.companyID, user?.id);
   const feed = useCursorList(
     notificationTimelineKey(user?.companyID, user?.id),
     Boolean(enabled && user && accessToken),
     (cursor, signal) => {
       if (!accessToken) throw new Error("Sign in to load notifications.");
-      return getNotificationPage(accessToken, cursor, signal);
+      return getNotificationPage(accessToken, cursor, signal, timeCacheKey);
     },
+    { staleTime: 0, getItemKey: getNotificationIdentityKey },
   );
 
   const notifications = useMemo(() => {
@@ -62,7 +93,7 @@ export function useNotificationTimeline(
       const isTeamItem = item.isTeamItem === true;
       if (teamOnly ? !isTeamItem : isTeamItem && !includeTeam) continue;
 
-      const key = JSON.stringify([item.kind, item.id, item.at, item.subjectEmployeeId ?? null]);
+      const key = getNotificationIdentityKey(item);
       if (!unique.has(key)) {
         unique.set(key, {
           ...item,
@@ -71,9 +102,7 @@ export function useNotificationTimeline(
       }
     }
 
-    return [...unique.values()].sort(
-      (a, b) => new Date(b.at).getTime() - new Date(a.at).getTime(),
-    );
+    return [...unique.values()].sort(compareNotifications);
   }, [feed.data, includeTeam, scope]);
 
   return {

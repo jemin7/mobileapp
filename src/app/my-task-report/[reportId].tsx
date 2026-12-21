@@ -18,6 +18,7 @@ import {
 } from "../../api/taskReportsLogic";
 import { AppText as Text } from "../../components/InterTypography";
 import LoadingSkeleton from "../../components/LoadingSkeleton";
+import { usePullToRefresh } from "../../hooks/usePullToRefresh";
 import { useMyTaskReportDetail } from "../../hooks/useTaskModeration";
 import { useTheme } from "../../theme/ThemeProvider";
 
@@ -51,8 +52,9 @@ export default function MyTaskReportDetailScreen() {
       ? parsedId
       : undefined;
 
-  const { data: report, isLoading, isError, error, isRefetching, refetch } =
+  const { data: report, isLoading, isError, error, refetch } =
     useMyTaskReportDetail(validId);
+  const pullToRefresh = usePullToRefresh(() => refetch({ cancelRefetch: false }));
 
   const handleBack = () => {
     if (router.canGoBack()) {
@@ -115,10 +117,11 @@ export default function MyTaskReportDetailScreen() {
           contentContainerStyle={styles.content}
           refreshControl={
             <RefreshControl
-              refreshing={isRefetching}
-              onRefresh={() => void refetch()}
+              refreshing={pullToRefresh.refreshing}
+              onRefresh={pullToRefresh.onRefresh}
               tintColor={colors.primary}
               colors={[colors.primary]}
+              progressBackgroundColor={colors.surface}
             />
           }
         >

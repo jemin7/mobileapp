@@ -3,7 +3,12 @@ import DateTimePicker from "@react-native-community/datetimepicker";
 import { Ionicons } from "@expo/vector-icons";
 import { useQuery } from "@tanstack/react-query";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { apiRequest } from "../../api/client";
+import {
+  ApiError,
+  apiRequest,
+  formatReadableErrorReason,
+  isModuleAccessDeniedError,
+} from "../../api/client";
 
 import {
   ActivityIndicator,
@@ -653,14 +658,42 @@ export default function CalendarScreen() {
     calendarCells.push(null);
   }
 
-  const hasError =
-    attendanceQuery.isError ||
-    leaveQuery.isError ||
-    holidayQuery.isError ||
-    weeklyOffQuery.isError ||
-    workShiftQuery.isError ||
-    rosterQuery.isError ||
-    (showTasks && taskQuery.isError);
+  const calendarErrors = [
+    attendanceQuery.isError ? { label: "Attendance", error: attendanceQuery.error } : null,
+    leaveQuery.isError ? { label: "Leave", error: leaveQuery.error } : null,
+    holidayQuery.isError ? { label: "Holidays", error: holidayQuery.error } : null,
+    weeklyOffQuery.isError ? { label: "Weekly off", error: weeklyOffQuery.error } : null,
+    workShiftQuery.isError ? { label: "Work shift", error: workShiftQuery.error } : null,
+    rosterQuery.isError ? { label: "Roster", error: rosterQuery.error } : null,
+  ].filter((entry): entry is { label: string; error: Error } => entry !== null);
+
+  const hasError = calendarErrors.length > 0;
+  const calendarWarningMessage = (() => {
+    if (calendarErrors.length === 0) return "";
+    const labels = calendarErrors.map((entry) => entry.label).join(", ");
+    const reason = formatReadableErrorReason(
+      calendarErrors[0].error,
+      "Please check your connection and try again later.",
+    );
+    return `Could not load ${labels}: ${reason}`;
+  })();
+
+  const isTaskPermissionError =
+    showTasks &&
+    taskQuery.isError &&
+    (isModuleAccessDeniedError(taskQuery.error) ||
+      (taskQuery.error instanceof ApiError && taskQuery.error.status === 403));
+
+  const siteVisitsErrorMessage = (() => {
+    if (!taskQuery.isError) return "";
+    if (isModuleAccessDeniedError(taskQuery.error)) {
+      return "Task access is not enabled for your account.";
+    }
+    return formatReadableErrorReason(
+      taskQuery.error,
+      "Unable to load site visits right now.",
+    );
+  })();
 
   const isLoading =
     attendanceQuery.isLoading ||
@@ -733,8 +766,7 @@ export default function CalendarScreen() {
                 color={colors.warning}
               />
               <Text style={styles.warningText}>
-                Some calendar information could not be loaded. Please check your
-                connection and try again later.
+                {calendarWarningMessage}
               </Text>
             </View>
           ) : null}
@@ -1124,12 +1156,39 @@ export default function CalendarScreen() {
                 <>
                   <View style={styles.punchSectionHeader}>
                     <Text style={styles.punchSectionTitle}>Site visits</Text>
-                    <Text style={styles.punchCount}>
-                      {selectedSiteVisits.length} visits
-                    </Text>
+                    {!taskQuery.isLoading && !taskQuery.isError ? (
+                      <Text style={styles.punchCount}>
+                        {selectedSiteVisits.length} visits
+                      </Text>
+                    ) : null}
                   </View>
 
-                  {selectedSiteVisits.length === 0 ? (
+                  {taskQuery.isLoading ? (
+                    <LoadingSkeleton label="Loading site visits" count={2} />
+                  ) : taskQuery.isError ? (
+                    <View style={styles.punchEmpty}>
+                      <Ionicons
+                        name={isTaskPermissionError ? "lock-closed-outline" : "alert-circle-outline"}
+                        size={28}
+                        color={isTaskPermissionError ? colors.textSecondary : colors.warning}
+                      />
+                      <Text style={styles.punchEmptyTitle}>
+                        {isTaskPermissionError ? "Site visits unavailable" : "Couldn't load site visits"}
+                      </Text>
+                      <Text style={styles.punchEmptyText}>
+                        {siteVisitsErrorMessage}
+                      </Text>
+                      {!isTaskPermissionError ? (
+                        <Pressable
+                          onPress={() => void taskQuery.refetch()}
+                          style={styles.retryButton}
+                          accessibilityRole="button"
+                        >
+                          <Text style={styles.retryButtonText}>Try again</Text>
+                        </Pressable>
+                      ) : null}
+                    </View>
+                  ) : selectedSiteVisits.length === 0 ? (
                     <View style={styles.punchEmpty}>
                       <Ionicons
                         name="location-outline"

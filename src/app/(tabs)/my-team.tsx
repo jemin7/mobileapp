@@ -281,10 +281,10 @@ function createStyles(colors: TeamColors) {
     },
 
     optionCount: {
-      fontSize: 23,
-      lineHeight: 29,
+      fontSize: 28,
+      lineHeight: 34,
       fontWeight: "900",
-      minWidth: 30,
+      minWidth: 36,
       textAlign: "right",
     },
 

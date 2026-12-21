@@ -27,6 +27,7 @@ import {
   type ManagerRosterEmployee,
 } from "../../api/managerRoster";
 import { useManagerRoster } from "../../hooks/useManagerRoster";
+import { usePullToRefresh } from "../../hooks/usePullToRefresh";
 import { useTheme } from "../../theme/ThemeProvider";
 
 type DateField = "from" | "to" | null;
@@ -138,7 +139,6 @@ export default function ManagerRosterScreen() {
     error,
     isFetchingMore,
     isFetchMoreError,
-    isRefreshing,
     refetch,
     assignMutation,
     deleteMutation,
@@ -146,6 +146,10 @@ export default function ManagerRosterScreen() {
     workShifts,
     checkAssignmentConflicts,
   } = useManagerRoster(showAssignmentModal && assignmentType === "WORK", rosterRange, rosterSearch);
+  const pullToRefresh = usePullToRefresh(() => {
+    setSelectedEmployeeIds(new Set());
+    return refetch();
+  });
   const selectedEmployees = employees.filter((employee) => selectedEmployeeIds.has(employee.id));
   const compatibleShifts = (workShifts.data ?? []).filter((shift) =>
     selectedEmployees.every((employee) => employee.companyID == null || employee.companyID === shift.companyID),
@@ -540,12 +544,11 @@ export default function ManagerRosterScreen() {
           showsVerticalScrollIndicator={false}
           refreshControl={
             <RefreshControl
-              refreshing={isRefreshing}
-              onRefresh={() => {
-                setSelectedEmployeeIds(new Set());
-                void refetch();
-              }}
+              refreshing={pullToRefresh.refreshing}
+              onRefresh={pullToRefresh.onRefresh}
               tintColor={colors.primary}
+              colors={[colors.primary]}
+              progressBackgroundColor={colors.surface}
             />
           }
           ListEmptyComponent={

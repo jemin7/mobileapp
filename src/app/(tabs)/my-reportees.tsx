@@ -12,9 +12,20 @@ import { SafeAreaView } from "react-native-safe-area-context";
 
 import { AppText as Text } from "../../components/InterTypography";
 
-import { useManagerDirectReporteesDashboard } from "../../hooks/useManagerDirectReporteesDashboard";
+import {
+  applyOffDutyStatusToReportee,
+  isReporteeAbsent,
+  isReporteeLiveIn,
+  isReporteeLiveOut,
+} from "../../api/reporteesDashboard";
+import {
+  useManagerDirectReporteesDashboard,
+  useManagerOnDutyReportees,
+} from "../../hooks/useManagerDirectReporteesDashboard";
+import { usePullToRefresh } from "../../hooks/usePullToRefresh";
 import { useTheme } from "../../theme/ThemeProvider";
 
+import BlinkingDot from "../../components/BlinkingDot";
 import HomeSectionMenu from "../../components/HomeSectionMenu";
 
 type Colors = ReturnType<typeof useTheme>["colors"];
@@ -25,6 +36,13 @@ export default function MyReporteesScreen() {
   const styles = createStyles(colors);
 
   const reporteesDashboardQuery = useManagerDirectReporteesDashboard();
+  const onDutyQuery = useManagerOnDutyReportees();
+  const pullToRefresh = usePullToRefresh(async () => {
+    await Promise.allSettled([
+      reporteesDashboardQuery.refetch({ cancelRefetch: false }),
+      onDutyQuery.refetch({ cancelRefetch: false }),
+    ]);
+  });
 
   const dashboard = reporteesDashboardQuery.data;
   const dashboardSummary = dashboard?.summary;
@@ -33,6 +51,24 @@ export default function MyReporteesScreen() {
     dashboard?.employees.filter((employee) => employee.isLateArrival).length ??
     0;
 
+  const todayCheckInCount =
+    dashboard?.employees.filter(isReporteeLiveIn).length ?? 0;
+
+  const todayCheckOutCount =
+    dashboard?.employees.filter(isReporteeLiveOut).length ?? 0;
+
+  const onDutyIds = onDutyQuery.data?.hasMemberList
+    ? new Set(onDutyQuery.data.employees.map((employee) => employee.id))
+    : null;
+
+  const absentCount = dashboard
+    ? onDutyIds
+      ? dashboard.employees
+          .map((employee) => applyOffDutyStatusToReportee(employee, onDutyIds))
+          .filter(isReporteeAbsent).length
+      : dashboardSummary?.absent
+    : undefined;
+
   return (
     <SafeAreaView style={styles.container} edges={["top", "left", "right"]}>
       <ScrollView
@@ -40,10 +76,11 @@ export default function MyReporteesScreen() {
         showsVerticalScrollIndicator={false}
         refreshControl={
           <RefreshControl
-            refreshing={reporteesDashboardQuery.isRefetching}
-            onRefresh={() => void reporteesDashboardQuery.refetch()}
+            refreshing={pullToRefresh.refreshing}
+            onRefresh={pullToRefresh.onRefresh}
             tintColor={colors.primary}
             colors={[colors.primary]}
+            progressBackgroundColor={colors.surface}
           />
         }
       >
@@ -105,16 +142,89 @@ export default function MyReporteesScreen() {
                 </Text>
                 <Text style={styles.totalMetricLabel}>Total Reportees</Text>
               </View>
-              <View style={styles.totalMetricIcon}>
-                <Ionicons
-                  name="people-outline"
-                  size={30}
-                  color={colors.white}
-                />
+              <View style={styles.totalMetricRight}>
+                <View style={styles.onDutyRow}>
+                  <BlinkingDot color={colors.success} size={8} />
+                  <Text style={styles.onDutyLabel}>On Duty</Text>
+                  <Text style={styles.onDutyCount}>
+                    {onDutyQuery.data?.count ?? "—"}
+                  </Text>
+                </View>
+                <View style={styles.totalMetricIcon}>
+                  <Ionicons
+                    name="people-outline"
+                    size={30}
+                    color={colors.white}
+                  />
+                </View>
               </View>
             </View>
 
             <View style={styles.dashboardMetricGrid}>
+              <View
+                style={[
+                  styles.dashboardMetricCard,
+                  {
+                    backgroundColor: colors.successBackground,
+                    borderColor: colors.success,
+                  },
+                ]}
+              >
+                <Ionicons
+                  name="log-in-outline"
+                  size={23}
+                  color={colors.success}
+                />
+                <Text
+                  style={[
+                    styles.dashboardMetricValue,
+                    { color: colors.success },
+                  ]}
+                >
+                  {dashboard ? todayCheckInCount : "—"}
+                </Text>
+                <Text
+                  style={[
+                    styles.dashboardMetricLabel,
+                    { color: colors.success },
+                  ]}
+                >
+                  Live IN
+                </Text>
+              </View>
+
+              <View
+                style={[
+                  styles.dashboardMetricCard,
+                  {
+                    backgroundColor: colors.successBackground,
+                    borderColor: colors.success,
+                  },
+                ]}
+              >
+                <Ionicons
+                  name="log-out-outline"
+                  size={23}
+                  color={colors.danger}
+                />
+                <Text
+                  style={[
+                    styles.dashboardMetricValue,
+                    { color: colors.success },
+                  ]}
+                >
+                  {dashboard ? todayCheckOutCount : "—"}
+                </Text>
+                <Text
+                  style={[
+                    styles.dashboardMetricLabel,
+                    { color: colors.success },
+                  ]}
+                >
+                  Live OUT
+                </Text>
+              </View>
+
               <View
                 style={[
                   styles.dashboardMetricCard,
@@ -143,7 +253,39 @@ export default function MyReporteesScreen() {
                     { color: colors.success },
                   ]}
                 >
-                  Today's Present
+                  Present
+                </Text>
+              </View>
+
+              <View
+                style={[
+                  styles.dashboardMetricCard,
+                  {
+                    backgroundColor: colors.dangerBackground,
+                    borderColor: colors.danger,
+                  },
+                ]}
+              >
+                <Ionicons
+                  name="person-remove-outline"
+                  size={23}
+                  color={colors.danger}
+                />
+                <Text
+                  style={[
+                    styles.dashboardMetricValue,
+                    { color: colors.danger },
+                  ]}
+                >
+                  {absentCount ?? "—"}
+                </Text>
+                <Text
+                  style={[
+                    styles.dashboardMetricLabel,
+                    { color: colors.danger },
+                  ]}
+                >
+                  Absent
                 </Text>
               </View>
 
@@ -175,39 +317,7 @@ export default function MyReporteesScreen() {
                     { color: colors.warning },
                   ]}
                 >
-                  Today's Late
-                </Text>
-              </View>
-
-              <View
-                style={[
-                  styles.dashboardMetricCard,
-                  {
-                    backgroundColor: colors.dangerBackground,
-                    borderColor: colors.danger,
-                  },
-                ]}
-              >
-                <Ionicons
-                  name="person-remove-outline"
-                  size={23}
-                  color={colors.danger}
-                />
-                <Text
-                  style={[
-                    styles.dashboardMetricValue,
-                    { color: colors.danger },
-                  ]}
-                >
-                  {dashboardSummary?.absent ?? "—"}
-                </Text>
-                <Text
-                  style={[
-                    styles.dashboardMetricLabel,
-                    { color: colors.danger },
-                  ]}
-                >
-                  Today's Absent
+                  Late
                 </Text>
               </View>
 
@@ -240,38 +350,6 @@ export default function MyReporteesScreen() {
                   ]}
                 >
                   On Leave
-                </Text>
-              </View>
-
-              <View
-                style={[
-                  styles.dashboardMetricCard,
-                  {
-                    backgroundColor: colors.dangerBackground,
-                    borderColor: colors.danger,
-                  },
-                ]}
-              >
-                <Ionicons
-                  name="log-out-outline"
-                  size={23}
-                  color={colors.danger}
-                />
-                <Text
-                  style={[
-                    styles.dashboardMetricValue,
-                    { color: colors.danger },
-                  ]}
-                >
-                  {dashboardSummary?.noCheckout ?? "—"}
-                </Text>
-                <Text
-                  style={[
-                    styles.dashboardMetricLabel,
-                    { color: colors.danger },
-                  ]}
-                >
-                  Missed Checkout
                 </Text>
               </View>
             </View>
@@ -374,6 +452,12 @@ function createStyles(colors: Colors) {
       flex: 1,
       gap: 2,
     },
+    totalMetricRight: {
+      flexDirection: "row",
+      alignItems: "center",
+      gap: 12,
+      marginLeft: 8,
+    },
     totalMetricEyebrow: {
       fontSize: 10,
       fontWeight: "800",
@@ -390,6 +474,21 @@ function createStyles(colors: Colors) {
       fontSize: 12,
       fontWeight: "700",
       color: colors.textSecondary,
+    },
+    onDutyRow: {
+      flexDirection: "row",
+      alignItems: "center",
+      gap: 7,
+    },
+    onDutyLabel: {
+      fontSize: 14,
+      fontWeight: "400",
+      color: colors.textPrimary,
+    },
+    onDutyCount: {
+      fontSize: 18,
+      fontWeight: "900",
+      color: colors.textPrimary,
     },
     totalMetricIcon: {
       width: 56,
@@ -415,14 +514,16 @@ function createStyles(colors: Colors) {
       gap: 6,
     },
     dashboardMetricValue: {
-      fontSize: 23,
-      lineHeight: 27,
+      fontSize: 28,
+      lineHeight: 33,
       fontWeight: "900",
+      includeFontPadding: false,
     },
     dashboardMetricLabel: {
-      fontSize: 11,
-      lineHeight: 15,
+      fontSize: 12,
+      lineHeight: 16,
       fontWeight: "700",
+      includeFontPadding: false,
     },
     dashboardError: {
       marginTop: 10,

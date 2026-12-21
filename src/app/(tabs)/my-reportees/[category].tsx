@@ -1,26 +1,53 @@
 import { Ionicons } from "@expo/vector-icons";
-import { useLocalSearchParams, useRouter } from "expo-router";
-import { useState } from "react";
+import { useQuery } from "@tanstack/react-query";
+import { useFocusEffect, useLocalSearchParams, useRouter } from "expo-router";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  Image,
   Pressable,
   RefreshControl,
   ScrollView,
-  TextInput,
   StyleSheet,
   View,
+  type ScrollViewInstance,
 } from "react-native";
+import EmployeeFilterBar from "../../../components/EmployeeFilterBar";
 import LoadingSkeleton from "../../../components/LoadingSkeleton";
 import { ReporteeRegularisationModal } from "../../../components/ReporteeRegularisationModal";
 import { SafeAreaView } from "react-native-safe-area-context";
 
 import { AppText as Text } from "../../../components/InterTypography";
+import LastPunchBar from "../../../components/LastPunchBar";
 import type { ReporteeDashboardEmployee } from "../../../api/reporteesDashboard";
+import { useAuth } from "../../../auth/AuthProvider";
+import { directReporteeStatusOptions } from "../../../hooks/managerQueryOptions";
+import { useEmployeePhotoUri } from "../../../hooks/useEmployeeProfile";
+import { useManagerOnDutyReportees } from "../../../hooks/useManagerDirectReporteesDashboard";
+import { useTeamBranchLookup } from "../../../hooks/useManagerTeamMembers";
 import { usePagedTeamMembers } from "../../../hooks/usePagedTeamMembers";
-import { toReporteeDashboardEmployee } from "../../../api/reporteesDashboard";
+import { usePullToRefresh } from "../../../hooks/usePullToRefresh";
+import {
+  applyOffDutyStatusToReportee,
+  isReporteeLiveIn,
+  isReporteeLiveOut,
+  toReporteeDashboardEmployee,
+} from "../../../api/reporteesDashboard";
+import {
+  collectEmployeeFilterOptions,
+  EMPTY_EMPLOYEE_FILTERS,
+  hasActiveEmployeeFilters,
+  matchesEmployeeFilters,
+  sortEmployeesByStatusPriority,
+  type EmployeeListFilters,
+} from "../../../api/team";
 import CursorListFooter from "../../../components/CursorListFooter";
 import { useTheme } from "../../../theme/ThemeProvider";
 import { useCompanySubscription } from "../../../hooks/useCompanySubscription";
 import { getAttendanceStatusColors } from "../../../utils/attendanceStatusColors";
+import {
+  resolveFirstPunchTimestamp,
+  resolveLastPunchTimestamp,
+} from "../../../utils/punchTime";
 
 type Colors = ReturnType<typeof useTheme>["colors"];
 
@@ -31,16 +58,16 @@ type ReporteeCategory =
   | "absent"
   | "on-leave"
   | "checked-out"
-  | "missed-checkout";
+  | "checked-in";
 
 const CATEGORY_LABELS: Record<ReporteeCategory, string> = {
   total: "All Reportees",
-  present: "Today's Present",
-  late: "Today's Late",
-  absent: "Today's Absent",
+  present: "Present",
+  late: "Late",
+  absent: "Absent",
   "on-leave": "On Leave",
-  "checked-out": "Today's Checkout",
-  "missed-checkout": "Missed Checkout",
+  "checked-out": "Live OUT",
+  "checked-in": "Live IN",
 };
 
 function isReporteeCategory(value: string): value is ReporteeCategory {
@@ -64,10 +91,10 @@ function matchesCategory(
       return status === "LEAVE";
 
     case "checked-out":
-      return Boolean(employee.outTime);
+      return isReporteeLiveOut(employee);
 
-    case "missed-checkout":
-      return status === "SINGLE_PUNCH";
+    case "checked-in":
+      return isReporteeLiveIn(employee);
 
     case "present":
       if (["PRESENT", "OT", "LATE_MARK", "SINGLE_PUNCH"].includes(status)) {
@@ -85,7 +112,7 @@ function matchesCategory(
 
     case "absent":
       if (status === "ABSENT") return true;
-      if (status === "UNKNOWN") return false;
+      if (status === "UNKNOWN" || status === "OFF_DUTY") return false;
       if (status === "HALF_DAY") return !employee.hasPunches;
       if (
         [
@@ -114,6 +141,32 @@ function getEmployeeName(employee: ReporteeDashboardEmployee) {
   return name || `Employee #${employee.id}`;
 }
 
+function ReporteeAvatar({
+  photoUrl,
+  colors,
+  styles,
+}: {
+  photoUrl?: string | null;
+  colors: Colors;
+  styles: ReturnType<typeof createStyles>;
+}) {
+  const { photoUri, handlePhotoError } = useEmployeePhotoUri(photoUrl);
+
+  return (
+    <View style={styles.avatar}>
+      {photoUri ? (
+        <Image
+          source={{ uri: photoUri }}
+          style={styles.avatarImage}
+          onError={handlePhotoError}
+        />
+      ) : (
+        <Ionicons name="person-outline" size={22} color={colors.primary} />
+      )}
+    </View>
+  );
+}
+
 export default function ReporteeCategoryScreen() {
   const router = useRouter();
   const params = useLocalSearchParams<{ category?: string | string[] }>();
@@ -131,14 +184,101 @@ export default function ReporteeCategoryScreen() {
   const category: ReporteeCategory = isReporteeCategory(categoryValue)
     ? categoryValue
     : "total";
+  const { user, accessToken } = useAuth();
+  const employeeId = user?.employee?.id ?? user?.id ?? null;
   const [searchQuery, setSearchQuery] = useState("");
-  const query = usePagedTeamMembers("reportees", category === "total" ? searchQuery : "");
+  const [filters, setFilters] = useState<EmployeeListFilters>(
+    EMPTY_EMPLOYEE_FILTERS,
+  );
+  const [reverseStatusOrder, setReverseStatusOrder] = useState(false);
+  const scrollRef = useRef<ScrollViewInstance>(null);
+  const query = usePagedTeamMembers("reportees", searchQuery);
+  const allReporteesQuery = useQuery({
+    ...directReporteeStatusOptions(employeeId, accessToken),
+    enabled: Boolean(employeeId && accessToken),
+  });
+  const onDutyQuery = useManagerOnDutyReportees();
+  const optionsSource = useMemo(
+    () =>
+      allReporteesQuery.data && allReporteesQuery.data.length > 0
+        ? allReporteesQuery.data
+        : (query.data ?? []),
+    [allReporteesQuery.data, query.data],
+  );
+  const branchLookup = useTeamBranchLookup(optionsSource, true);
+  const hasActiveFilter = hasActiveEmployeeFilters(filters);
+  const hasSearchOrFilter = Boolean(searchQuery.trim()) || hasActiveFilter;
+  const useFullReporteesList =
+    Boolean(allReporteesQuery.data) && !allReporteesQuery.isError;
+  const isLoading =
+    (allReporteesQuery.isLoading && !useFullReporteesList && query.isLoading) ||
+    (hasActiveFilter && Boolean(filters.branch) && branchLookup.isLoading);
+  const isError = useFullReporteesList
+    ? false
+    : allReporteesQuery.isError && query.isError;
+  const refetch = () => Promise.all([allReporteesQuery.refetch(), query.refetch()]);
+  const pullToRefresh = usePullToRefresh(async () => {
+    await Promise.allSettled([
+      query.refreshFirstPage(),
+      allReporteesQuery.refetch({ cancelRefetch: false }),
+      onDutyQuery.refetch({ cancelRefetch: false }),
+      branchLookup.refetch(),
+    ]);
+  });
   const [selectedEmployee, setSelectedEmployee] = useState<ReporteeDashboardEmployee | null>(null);
   const [openMenuId, setOpenMenuId] = useState<number | null>(null);
-  const codes = new Map(query.data?.map((member) => [member.id, member.employeeID]));
+
+  useEffect(() => {
+    setSearchQuery("");
+    setFilters(EMPTY_EMPLOYEE_FILTERS);
+    setReverseStatusOrder(false);
+    setOpenMenuId(null);
+    setSelectedEmployee(null);
+    scrollRef.current?.scrollTo({ y: 0, animated: false });
+  }, [category]);
+
+  useFocusEffect(
+    useCallback(() => {
+      return () => {
+        setOpenMenuId(null);
+        setReverseStatusOrder(false);
+      };
+    }, []),
+  );
+  const filterOptions = useMemo(() => {
+    const base = collectEmployeeFilterOptions(branchLookup.enrichMembers(optionsSource));
+    const branches = [...new Set([...branchLookup.branchOptions, ...base.branches])].sort(
+      (a, b) => a.localeCompare(b),
+    );
+    return {
+      ...base,
+      branches,
+    };
+  }, [branchLookup, optionsSource]);
+  const activeSourceMembers = useFullReporteesList
+    ? branchLookup.enrichMembers(allReporteesQuery.data ?? [])
+    : hasSearchOrFilter
+      ? branchLookup.enrichMembers(query.data ?? [])
+      : (query.data ?? []);
+  const codes = new Map(activeSourceMembers.map((member) => [member.id, member.employeeID]));
   const now = new Date();
   const attendanceDate = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
-  const employees = (query.data ?? []).map(toReporteeDashboardEmployee).filter((employee) => matchesCategory(employee, category));
+  const onDutyIds = onDutyQuery.data?.hasMemberList
+    ? new Set(onDutyQuery.data.employees.map((employee) => employee.id))
+    : null;
+  const sortedEmployees = sortEmployeesByStatusPriority(
+    activeSourceMembers
+      .filter((member) =>
+        useFullReporteesList || hasSearchOrFilter
+          ? matchesEmployeeFilters(member, filters, searchQuery)
+          : true,
+      )
+      .map((member) => applyOffDutyStatusToReportee(toReporteeDashboardEmployee(member), onDutyIds))
+      .filter((employee) => matchesCategory(employee, category)),
+  );
+  const employees = reverseStatusOrder
+    ? [...sortedEmployees].reverse()
+    : sortedEmployees;
 
   const handleBack = () => {
     if (router.canGoBack()) {
@@ -151,16 +291,19 @@ export default function ReporteeCategoryScreen() {
   return (
     <SafeAreaView style={styles.container} edges={["top", "left", "right"]}>
       <ScrollView
+        ref={scrollRef}
         contentContainerStyle={styles.content}
         showsVerticalScrollIndicator={false}
-        onScroll={query.onListScroll}
+        keyboardShouldPersistTaps="handled"
+        onScroll={useFullReporteesList || hasActiveFilter ? undefined : query.onListScroll}
         scrollEventThrottle={32}
         refreshControl={
           <RefreshControl
-            refreshing={query.isRefetching}
-            onRefresh={() => void query.refreshFirstPage()}
+            refreshing={pullToRefresh.refreshing}
+            onRefresh={pullToRefresh.onRefresh}
             tintColor={colors.primary}
             colors={[colors.primary]}
+            progressBackgroundColor={colors.surface}
           />
         }
       >
@@ -183,28 +326,28 @@ export default function ReporteeCategoryScreen() {
           </View>
         </View>
 
-        {category === "total" ? (
-          <View style={styles.searchContainer}>
-            <Ionicons
-              name="search-outline"
-              size={20}
-              color={colors.textSecondary}
-            />
-            <TextInput
-              style={styles.searchInput}
-              placeholder="Search reportees..."
-              placeholderTextColor={colors.textMuted}
-              value={searchQuery}
-              onChangeText={setSearchQuery}
-              autoCapitalize="none"
-              autoCorrect={false}
-            />
-          </View>
-        ) : null}
+        <EmployeeFilterBar
+          searchQuery={searchQuery}
+          onChangeSearchQuery={setSearchQuery}
+          searchPlaceholder="Search reportees..."
+          filters={filters}
+          onChangeFilters={setFilters}
+          branchOptions={filterOptions.branches}
+          departmentOptions={filterOptions.departments}
+          designationOptions={filterOptions.designations}
+          isLoadingOptions={allReporteesQuery.isLoading || branchLookup.isLoading}
+          resultCountLabel={
+            !isLoading && !isError
+              ? `${employees.length} ${employees.length === 1 ? "employee" : "employees"}`
+              : undefined
+          }
+          sortReversed={reverseStatusOrder}
+          onToggleSortOrder={() => setReverseStatusOrder((current) => !current)}
+        />
 
-        {query.isLoading ? (
-          <LoadingSkeleton label="Loading reportees" />
-        ) : query.isError ? (
+        {isLoading ? (
+          <LoadingSkeleton label="Loading reportees" count={4} />
+        ) : isError ? (
           <View style={styles.stateContainer}>
             <Ionicons
               name="cloud-offline-outline"
@@ -216,7 +359,7 @@ export default function ReporteeCategoryScreen() {
               Please check your connection and try again.
             </Text>
             <Pressable
-              onPress={() => void query.refetch()}
+              onPress={() => void refetch()}
               style={styles.retryButton}
             >
               <Text style={styles.retryText}>Try Again</Text>
@@ -224,11 +367,6 @@ export default function ReporteeCategoryScreen() {
           </View>
         ) : (
           <>
-            <Text style={styles.resultCount}>
-              {employees.length}{" "}
-              {employees.length === 1 ? "employee" : "employees"}
-            </Text>
-
             {employees.length === 0 ? (
               <View style={styles.stateContainer}>
                 <Ionicons
@@ -238,22 +376,38 @@ export default function ReporteeCategoryScreen() {
                 />
                 <Text style={styles.stateTitle}>No reportees found</Text>
                 <Text style={styles.stateMessage}>
-                  There are no employees in this category today.
+                  {hasSearchOrFilter
+                    ? "No reportees match your search or filters."
+                    : "There are no employees in this category today."}
                 </Text>
               </View>
             ) : (
               <View style={styles.employeeList}>
                 {employees.map((employee) => {
-                  const { color, backgroundColor } = getAttendanceStatusColors(colors, employee.isLateArrival ? "Late Arrival" : employee.statusDisplay, employee.statusType);
+                  const useFirstPunch = category === "total" || category === "present";
+                  const isCheckedOutDisplay =
+                    employee.statusDisplay.trim().toLowerCase() === "checked out" ||
+                    employee.statusType.trim().toUpperCase() === "CHECKED_OUT";
+                  const badgeLabel = employee.isLateArrival
+                    ? "Late Arrival"
+                    : useFirstPunch && isCheckedOutDisplay
+                      ? "Checked in"
+                      : employee.statusDisplay;
+                  const badgeType =
+                    useFirstPunch && isCheckedOutDisplay && !employee.isLateArrival
+                      ? "CHECKED_IN"
+                      : employee.statusType;
+                  const { color, backgroundColor } = getAttendanceStatusColors(colors, badgeLabel, badgeType);
+                  const punchTimestamp = useFirstPunch
+                    ? resolveFirstPunchTimestamp(employee)
+                    : resolveLastPunchTimestamp(employee);
                   return (
                   <View key={employee.id} style={[styles.employeeCard, openMenuId === employee.id && styles.activeCard]}>
-                    <View style={styles.avatar}>
-                      <Ionicons
-                        name="person-outline"
-                        size={22}
-                        color={colors.primary}
-                      />
-                    </View>
+                    <ReporteeAvatar
+                      photoUrl={employee.employeePhotoUrl}
+                      colors={colors}
+                      styles={styles}
+                    />
 
                     <View style={styles.employeeInfo}>
                       <Text style={styles.employeeName} numberOfLines={1}>
@@ -261,38 +415,38 @@ export default function ReporteeCategoryScreen() {
                       </Text>
 
                       <Text style={styles.employeeDepartment} numberOfLines={1}>
-                        {employee.departmentName || "Department not assigned"}
+                        {[employee.departmentName || "Department not assigned", employee.designationName]
+                          .filter(Boolean)
+                          .join(" · ")}
                       </Text>
+                    </View>
 
-                      {employee.designationName ? (
-                        <Text
-                          style={styles.employeeDesignation}
-                          numberOfLines={1}
-                        >
-                          {employee.designationName}
+                    <View style={styles.trailingGroup}>
+                      <LastPunchBar
+                        timestamp={punchTimestamp}
+                        labelPrefix={useFirstPunch ? "First punch" : "Last punch"}
+                      />
+
+                      <View style={[styles.statusBadge, { backgroundColor }]}>
+                        <Text style={[styles.statusText, { color }]} numberOfLines={2}>
+                          {badgeLabel}
                         </Text>
+                      </View>
+
+                      {canRegularise && category === "total" && attendanceDate ? (
+                        <Pressable
+                          style={styles.employeeMenu}
+                          hitSlop={8}
+                          accessibilityRole="button"
+                          accessibilityLabel={`Actions for ${getEmployeeName(employee)}`}
+                          accessibilityState={{ expanded: openMenuId === employee.id }}
+                          onPress={() => setOpenMenuId((current) => current === employee.id ? null : employee.id)}
+                        >
+                          <Ionicons name="ellipsis-vertical" size={18} color={colors.textSecondary} />
+                        </Pressable>
                       ) : null}
                     </View>
 
-                    <View style={[styles.statusBadge, { backgroundColor }]}>
-                      <Text style={[styles.statusText, { color }]} numberOfLines={2}>
-                        {employee.isLateArrival
-                          ? "Late Arrival"
-                          : employee.statusDisplay}
-                      </Text>
-                    </View>
-
-                    {canRegularise && category === "total" && attendanceDate ? (
-                      <Pressable
-                        style={styles.employeeMenu}
-                        accessibilityRole="button"
-                        accessibilityLabel={`Actions for ${getEmployeeName(employee)}`}
-                        accessibilityState={{ expanded: openMenuId === employee.id }}
-                        onPress={() => setOpenMenuId((current) => current === employee.id ? null : employee.id)}
-                      >
-                        <Ionicons name="ellipsis-vertical" size={20} color={colors.textSecondary} />
-                      </Pressable>
-                    ) : null}
                     {canRegularise && category === "total" && openMenuId === employee.id ? (
                       <Pressable
                         style={styles.regularisationMenu}
@@ -313,7 +467,14 @@ export default function ReporteeCategoryScreen() {
             )}
           </>
         )}
-        <CursorListFooter hasMore={query.hasNextPage} loading={query.isFetchingNextPage} failed={query.isFetchNextPageError} onLoadMore={query.loadMore} />
+        {!useFullReporteesList && !hasActiveFilter ? (
+          <CursorListFooter
+            hasMore={query.hasNextPage}
+            loading={query.isFetchingNextPage}
+            failed={query.isFetchNextPageError}
+            onLoadMore={query.loadMore}
+          />
+        ) : null}
       </ScrollView>
       {canRegularise && category === "total" && selectedEmployee && attendanceDate ? (
         <ReporteeRegularisationModal
@@ -341,7 +502,7 @@ function createStyles(colors: Colors) {
     header: {
       flexDirection: "row",
       alignItems: "center",
-      marginBottom: 22,
+      marginBottom: 14,
     },
     backButton: {
       width: 42,
@@ -367,24 +528,6 @@ function createStyles(colors: Colors) {
       fontSize: 12,
       color: colors.textSecondary,
     },
-    searchContainer: {
-      height: 46,
-      flexDirection: "row",
-      alignItems: "center",
-      gap: 10,
-      paddingHorizontal: 13,
-      marginBottom: 16,
-      borderRadius: 14,
-      backgroundColor: colors.surface,
-      borderWidth: 1,
-      borderColor: colors.border,
-    },
-    searchInput: {
-      flex: 1,
-      paddingVertical: 0,
-      fontSize: 14,
-      color: colors.textPrimary,
-    },
     resultCount: {
       fontSize: 13,
       fontWeight: "700",
@@ -395,47 +538,57 @@ function createStyles(colors: Colors) {
       gap: 11,
     },
     employeeCard: {
-      minHeight: 78,
+      minHeight: 74,
       flexDirection: "row",
       alignItems: "center",
-      padding: 13,
+      paddingLeft: 12,
+      paddingRight: 8,
+      paddingVertical: 11,
       borderRadius: 17,
       backgroundColor: colors.surface,
       borderWidth: 1,
       borderColor: colors.border,
-      gap: 10,
+      gap: 8,
     },
     avatar: {
-      width: 43,
-      height: 43,
-      borderRadius: 15,
+      width: 42,
+      height: 42,
+      borderRadius: 14,
       alignItems: "center",
       justifyContent: "center",
       backgroundColor: colors.primaryLight,
+      overflow: "hidden",
+    },
+    avatarImage: {
+      width: "100%",
+      height: "100%",
+      borderRadius: 14,
     },
     employeeInfo: {
       flex: 1,
       minWidth: 0,
     },
     employeeName: {
-      fontSize: 13,
+      fontSize: 13.5,
       fontWeight: "800",
       color: colors.textPrimary,
     },
     employeeDepartment: {
-      marginTop: 3,
+      marginTop: 2,
       fontSize: 11,
       color: colors.textSecondary,
     },
-    employeeDesignation: {
-      marginTop: 2,
-      fontSize: 10,
-      color: colors.textMuted,
+    trailingGroup: {
+      flexDirection: "row",
+      alignItems: "center",
+      justifyContent: "flex-end",
+      gap: 6,
+      flexShrink: 0,
     },
     activeCard: { zIndex: 2 },
     regularisationMenu: {
       position: "absolute",
-      right: 57,
+      right: 34,
       top: "50%",
       transform: [{ translateY: -24 }],
       minHeight: 48,
@@ -452,20 +605,22 @@ function createStyles(colors: Colors) {
     },
     regularisationLabel: { color: colors.textPrimary, fontWeight: "700", fontSize: 13 },
     employeeMenu: {
-      width: 44,
-      minHeight: 48,
+      width: 24,
+      minHeight: 36,
       alignItems: "center",
       justifyContent: "center",
     },
     statusBadge: {
-      maxWidth: 95,
-      paddingHorizontal: 8,
-      paddingVertical: 6,
-      borderRadius: 9,
+      maxWidth: 88,
+      paddingHorizontal: 7,
+      paddingVertical: 4,
+      borderRadius: 8,
       backgroundColor: colors.surfaceSecondary,
+      alignItems: "center",
+      justifyContent: "center",
     },
     statusText: {
-      fontSize: 9,
+      fontSize: 9.5,
       fontWeight: "800",
       color: colors.textSecondary,
       textAlign: "center",

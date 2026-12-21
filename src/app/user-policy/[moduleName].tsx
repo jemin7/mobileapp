@@ -27,6 +27,7 @@ import {
   getResponseStatusDisplay,
   UserPolicyHtmlBody,
 } from "../../components/UserPolicyList";
+import { usePullToRefresh } from "../../hooks/usePullToRefresh";
 import { useTheme } from "../../theme/ThemeProvider";
 
 function normalizeSingleParam(value: string | string[] | undefined): string {
@@ -90,6 +91,9 @@ export default function UserPolicyDetailScreen() {
     refetchOnMount: "always",
     retry: false,
   });
+  const pullToRefresh = usePullToRefresh(() =>
+    detailQuery.refetch({ cancelRefetch: false }),
+  );
 
   const policyDetail = detailQuery.data;
   const statusBadge = policyDetail
@@ -208,10 +212,11 @@ export default function UserPolicyDetailScreen() {
             showsVerticalScrollIndicator
             refreshControl={
               <RefreshControl
-                refreshing={detailQuery.isRefetching}
-                onRefresh={() => void detailQuery.refetch()}
+                refreshing={pullToRefresh.refreshing}
+                onRefresh={pullToRefresh.onRefresh}
                 tintColor={colors.primary}
                 colors={[colors.primary]}
+                progressBackgroundColor={colors.surface}
               />
             }
           >

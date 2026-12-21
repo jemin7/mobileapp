@@ -19,6 +19,7 @@ import {
 } from "../api/taskReportsLogic";
 import { AppText as Text } from "../components/InterTypography";
 import LoadingSkeleton from "../components/LoadingSkeleton";
+import { usePullToRefresh } from "../hooks/usePullToRefresh";
 import { useMyTaskReports } from "../hooks/useTaskModeration";
 import { useTheme } from "../theme/ThemeProvider";
 
@@ -39,8 +40,9 @@ export default function MyTaskReportsScreen() {
   const router = useRouter();
   const { colors, theme } = useTheme();
   const styles = createStyles(colors);
-  const { data, isLoading, isError, error, isRefetching, refetch } =
+  const { data, isLoading, isError, error, refetch } =
     useMyTaskReports();
+  const pullToRefresh = usePullToRefresh(() => refetch({ cancelRefetch: false }));
 
   const reports = data ?? [];
 
@@ -82,10 +84,11 @@ export default function MyTaskReportsScreen() {
         ItemSeparatorComponent={() => <View style={{ height: 10 }} />}
         refreshControl={
           <RefreshControl
-            refreshing={isRefetching}
-            onRefresh={() => void refetch()}
+            refreshing={pullToRefresh.refreshing}
+            onRefresh={pullToRefresh.onRefresh}
             tintColor={colors.primary}
             colors={[colors.primary]}
+            progressBackgroundColor={colors.surface}
           />
         }
         renderItem={({ item }) => (

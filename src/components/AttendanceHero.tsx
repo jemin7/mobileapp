@@ -20,6 +20,7 @@ import {
 } from "../location/attendanceQueue";
 
 import { syncPendingAttendanceEvents } from "../location/attendanceSync";
+import { resolveAddressFromCoordinates } from "../location/reverseGeocode";
 
 import { useAuth } from "../auth/AuthProvider";
 
@@ -252,12 +253,19 @@ export default function AttendanceHero({
   const rejectedLocalEventForToday =
     hasLocalEventForToday && latestLocalEvent?.permanentFailure === 1;
 
-  const latestServerPunchTime = Math.max(
-    Date.parse(attendance?.checkIn?.time ?? "") || 0,
-    Date.parse(attendance?.checkOut?.time ?? "") || 0,
+  const checkInMs = Date.parse(attendance?.checkIn?.time ?? "") || 0;
+  const checkOutMs = Date.parse(attendance?.checkOut?.time ?? "") || 0;
+  const localPunchMs = latestLocalEvent
+    ? Date.parse(`${latestLocalEvent.punchTime.replace(" ", "T")}Z`) || 0
+    : 0;
+  const serverHasNewerPunch = Boolean(
+    latestLocalEvent?.status === "SYNCED" && (
+      (checkInMs > localPunchMs + 999 &&
+        attendance?.checkIn?.id !== latestLocalEvent.serverPunchId) ||
+      (checkOutMs > localPunchMs + 999 &&
+        attendance?.checkOut?.id !== latestLocalEvent.serverPunchId)
+    ),
   );
-  const serverHasNewerPunch = latestLocalEvent?.status === "SYNCED" &&
-    latestServerPunchTime > Date.parse(`${latestLocalEvent.punchTime.replace(" ", "T")}Z`);
   const hasAcceptedLocalEventForToday =
     hasLocalEventForToday && !rejectedLocalEventForToday && !serverHasNewerPunch;
   const pendingPunch = hasAcceptedLocalEventForToday && latestLocalEvent &&
@@ -273,14 +281,45 @@ export default function AttendanceHero({
     Number.isFinite(sessionExpiry) && wallClockMs >= sessionExpiry;
   const serverCanCheckOut = !expiredServerSession &&
     (attendance?.canCheckOut ?? Boolean(attendance?.isCheckedIn && !attendance.isCheckedOut));
+
+  const serverHasReflectedSyncedLocal = Boolean(
+    hasAcceptedLocalEventForToday &&
+    latestLocalEvent?.status === "SYNCED" && (
+      latestLocalEvent.checkType === "CHECK_IN"
+        ? attendance?.openCheckInClientEventId === latestLocalEvent.clientEventId ||
+          (latestLocalEvent.serverPunchId != null &&
+            attendance?.checkIn?.id === latestLocalEvent.serverPunchId &&
+            serverCanCheckOut)
+        : attendance != null && !serverCanCheckOut && (
+            (latestLocalEvent.serverPunchId != null &&
+              attendance.checkOut?.id === latestLocalEvent.serverPunchId) ||
+            attendance.isCheckedOut
+          )
+    ),
+  );
+  // Keep a newly synced local punch authoritative until today's server query catches up.
+  const effectiveLocalPunch = pendingPunch ?? (
+    hasAcceptedLocalEventForToday &&
+    latestLocalEvent?.status === "SYNCED" &&
+    !serverHasReflectedSyncedLocal
+      ? latestLocalEvent
+      : null
+  );
+
+  const matchesServerOpenCheckIn =
+    attendance?.openCheckInClientEventId === openLocalCheckInId ||
+    (latestLocalEvent?.clientEventId === openLocalCheckInId &&
+      latestLocalEvent.serverPunchId != null &&
+      attendance?.checkIn?.id === latestLocalEvent.serverPunchId);
+
   const hasOpenLocalCheckIn = Boolean(openLocalCheckInId && !serverHasNewerPunch && (
-    pendingPunch?.checkType === "CHECK_IN" ||
+    effectiveLocalPunch?.checkType === "CHECK_IN" ||
     (hasServerSession
-      ? serverCanCheckOut && attendance?.openCheckInClientEventId === openLocalCheckInId
+      ? serverCanCheckOut && matchesServerOpenCheckIn
       : hasAcceptedLocalEventForToday && latestLocalEvent?.checkType === "CHECK_IN" &&
         (!attendance || serverCanCheckOut))
   ));
-  const awaitingSessionRefresh = !pendingPunch && (
+  const awaitingSessionRefresh = !effectiveLocalPunch && (
     expiredServerSession ||
     Boolean(!attendance && (serverAttendance || (openLocalCheckInId && !hasOpenLocalCheckIn)))
   );
@@ -291,11 +330,11 @@ export default function AttendanceHero({
     }
   }, [expiredServerSession, refetch, serverAttendance?.date, trustedTodayKey]);
 
-  const isCheckedIn = pendingPunch
-    ? pendingPunch.checkType === "CHECK_IN"
+  const isCheckedIn = effectiveLocalPunch
+    ? effectiveLocalPunch.checkType === "CHECK_IN"
     : hasOpenLocalCheckIn || serverCanCheckOut;
-  const isCheckedOut = pendingPunch
-    ? pendingPunch.checkType === "CHECK_OUT"
+  const isCheckedOut = effectiveLocalPunch
+    ? effectiveLocalPunch.checkType === "CHECK_OUT"
     : Boolean(attendance?.isCheckedOut && !isCheckedIn);
 
   const checkInTime = formatAttendanceTime(
@@ -385,7 +424,7 @@ export default function AttendanceHero({
 
   useEffect(() => () => onLoadingChange?.(true), [onLoadingChange]);
 
-  const punchAllowed = !awaitingSessionRefresh && (pendingPunch !== null ||
+  const punchAllowed = !awaitingSessionRefresh && (effectiveLocalPunch !== null ||
     (checkType === "CHECK_IN" ? attendance?.canCheckIn : attendance?.canCheckOut) !== false);
   const buttonLabel = mobileAttendanceEnabled === false
     ? "MOBILE ATTENDANCE OFF"
@@ -436,7 +475,7 @@ export default function AttendanceHero({
           throw new Error("Your session is unavailable. Reconnect and sign in again if prompted.");
         }
 
-        const coordinates = await getCurrentCoordinates();
+        const coordinates = await getCurrentCoordinates({ waitForFullAddress: true });
         await punchMutation.mutateAsync({ checkType, ...coordinates });
         return;
       }
@@ -445,26 +484,48 @@ export default function AttendanceHero({
         ? await getOpenPunchInEvent(employeeId)
         : null;
 
+      let referenceServerPunchId: number | null = null;
+
       if (checkType === "CHECK_OUT" && !referenceEventId) {
         // Check-ins from older versions or other clients may only exist on the server.
         const network = await NetInfo.fetch();
-        if (!accessToken || !network.isConnected) {
+        if (accessToken && network.isConnected) {
+          if (!attendance?.isCheckedIn || attendance.isCheckedOut) {
+            throw new Error("A matching check-in was not found. Refresh attendance and try again.");
+          }
+
+          const coordinates = await getCurrentCoordinates({ waitForFullAddress: true });
+          await punchMutation.mutateAsync({ checkType, ...coordinates });
+          return;
+        }
+
+        const cachedServerCheckInId = serverCanCheckOut ? attendance?.checkIn?.id ?? null : null;
+        if (
+          typeof cachedServerCheckInId !== "number" ||
+          !Number.isSafeInteger(cachedServerCheckInId) ||
+          cachedServerCheckInId <= 0
+        ) {
           throw new Error("Reconnect to check out of this server-only check-in.");
         }
-        if (!attendance?.isCheckedIn || attendance.isCheckedOut) {
-          throw new Error("A matching check-in was not found. Refresh attendance and try again.");
-        }
 
-        const coordinates = await getCurrentCoordinates();
-        await punchMutation.mutateAsync({ checkType, ...coordinates });
-        return;
+        referenceServerPunchId = cachedServerCheckInId;
       }
 
-      const coordinates = await getCurrentCoordinates();
+      const coordinates = await getCurrentCoordinates({ waitForFullAddress: false });
       const trustedTime = await getTrustedPunchTime(employeeId);
       if (referenceEventId) {
         const checkIn = await getAttendanceEventByClientEventId(employeeId, referenceEventId);
         if (!checkIn || trustedTime.punchTime <= checkIn.punchTime) {
+          throw new Error("Checkout must be after the saved check-in time. Please try again.");
+        }
+      } else if (referenceServerPunchId != null && attendance?.checkIn?.time) {
+        const serverCheckInMs = Date.parse(attendance.checkIn.time);
+        const trustedPunchMs = Date.parse(`${trustedTime.punchTime.replace(" ", "T")}Z`);
+        if (
+          Number.isFinite(serverCheckInMs) &&
+          Number.isFinite(trustedPunchMs) &&
+          trustedPunchMs <= serverCheckInMs
+        ) {
           throw new Error("Checkout must be after the saved check-in time. Please try again.");
         }
       }
@@ -473,6 +534,7 @@ export default function AttendanceHero({
         employeeId,
         checkType,
         referenceEventId,
+        referenceServerPunchId,
         ...coordinates,
         punchTime: trustedTime.punchTime,
         timeProof: trustedTime.timeProof,
@@ -480,22 +542,38 @@ export default function AttendanceHero({
       });
 
       // The local queue controls the button immediately, even when network refresh is paused.
-      setOpenLocalCheckInId(checkType === "CHECK_IN" ? saved.clientEventId : null);
-      setWallClockMs(Date.parse(`${trustedTime.punchTime.replace(" ", "T")}Z`));
+      let latestSavedEvent: AttendanceQueueEvent | null = null;
       try {
-        setLatestLocalEvent(await getLatestAttendanceEvent(employeeId));
+        latestSavedEvent = await getLatestAttendanceEvent(employeeId);
       } catch {
         // The save already succeeded. The next local refresh can load the saved row.
+      }
+      setOpenLocalCheckInId(checkType === "CHECK_IN" ? saved.clientEventId : null);
+      setWallClockMs(Date.parse(`${trustedTime.punchTime.replace(" ", "T")}Z`));
+      if (latestSavedEvent) {
+        setLatestLocalEvent(latestSavedEvent);
       }
 
       if (accessToken && onlineManager.isOnline()) {
         void syncPendingAttendanceEvents(employeeId, accessToken)
           .then(async (syncedCount) => {
-            const latest = await getLatestAttendanceEvent(employeeId);
-            setLatestLocalEvent((current) =>
-              current?.clientEventId === saved.clientEventId ? latest : current,
-            );
-            if (syncedCount > 0) void refetch({ cancelRefetch: false });
+            if (syncedCount > 0) {
+              await refetch({ cancelRefetch: false }).catch(() => undefined);
+            }
+            const [latest, latestCheckIn] = await Promise.all([
+              getLatestAttendanceEvent(employeeId),
+              todayKey
+                ? getLatestCheckInEventForDate(employeeId, todayKey).catch(() => null)
+                : Promise.resolve(null),
+            ]);
+            if (mountedRef.current) {
+              setLatestLocalEvent((current) =>
+                current?.clientEventId === saved.clientEventId ? latest : current,
+              );
+              if (latestCheckIn) {
+                setLocalCheckInEvent(latestCheckIn);
+              }
+            }
           })
           .catch((syncError) => {
             console.warn("[HRMS_ATTENDANCE] Punch remains queued:", syncError);
@@ -835,6 +913,12 @@ export default function AttendanceHero({
         disabled={buttonDisabled}
         style={({ pressed }) => [
           styles.button,
+          !isLoadingPunchState &&
+            !punchMutation.isPending &&
+            !isCheckingGpsConsent &&
+            !isGettingLocation &&
+            mobileAttendanceEnabled !== false &&
+            (checkType === "CHECK_OUT" ? styles.checkOutButton : styles.checkInButton),
           buttonDisabled && styles.buttonDisabled,
           pressed && !buttonDisabled && styles.buttonPressed,
         ]}
@@ -881,7 +965,9 @@ async function ensureAttendanceLocationPermission() {
   }
 }
 
-async function getCurrentCoordinates(): Promise<{
+async function getCurrentCoordinates(options?: {
+  waitForFullAddress?: boolean;
+}): Promise<{
   latitude: number;
   longitude: number;
   accuracy?: number;
@@ -909,46 +995,31 @@ async function getCurrentCoordinates(): Promise<{
 
   const position = await getCurrentPositionWithTimeout(20_000);
 
+  // Start reverse geocoding with a 7s timeout; queued Android punches only wait
+  // briefly on-button and let background sync finish resolving the address.
+  const fullAddressPromise = resolveAddressFromCoordinates(
+    position.coords.latitude,
+    position.coords.longitude,
+    7_000,
+  );
+
   let address: string | undefined;
-
-  try {
-    const placemarks = onlineManager.isOnline()
-      ? await Promise.race([
-          Location.reverseGeocodeAsync({
-            latitude: position.coords.latitude,
-            longitude: position.coords.longitude,
-          }),
-          new Promise<[]>(resolve => setTimeout(() => resolve([]), 2000)),
-        ])
-      : [];
-
-    const place = placemarks[0];
-
-    if (place) {
-      const street = [place.streetNumber, place.street]
-        .filter(Boolean)
-        .join(" ");
-
-      const parts = [
-        place.name,
-        street,
-        place.district,
-        place.city,
-        place.subregion,
-        place.region,
-        place.postalCode,
-        place.country,
-      ]
-        .map((part) => part?.trim())
-        .filter((part): part is string => Boolean(part));
-
-      address = [...new Set(parts)].join(", ") || undefined;
+  if (options?.waitForFullAddress) {
+    address = await fullAddressPromise;
+  } else {
+    let quickWaitTimer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      address = await Promise.race([
+        fullAddressPromise,
+        new Promise<undefined>((resolve) => {
+          quickWaitTimer = setTimeout(() => resolve(undefined), 1_000);
+        }),
+      ]);
+    } finally {
+      if (quickWaitTimer !== undefined) {
+        clearTimeout(quickWaitTimer);
+      }
     }
-  } catch (error) {
-    console.warn(
-      "[HRMS_LOCATION_DIAG] Device reverse geocoding failed; backend will try.",
-      error,
-    );
   }
 
   return {
@@ -1019,6 +1090,7 @@ function createStyles(colors: {
   primary: string;
   success: string;
   successBackground: string;
+  danger: string;
   white: string;
 }) {
   return StyleSheet.create({
@@ -1142,6 +1214,12 @@ function createStyles(colors: {
       alignItems: "center",
       justifyContent: "center",
       backgroundColor: colors.primary,
+    },
+    checkInButton: {
+      backgroundColor: colors.success,
+    },
+    checkOutButton: {
+      backgroundColor: colors.danger,
     },
     buttonText: {
       color: colors.white,

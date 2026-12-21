@@ -1,5 +1,13 @@
 import { ApiError, apiRequest } from "./client";
-import { getManagerDirectReportees, type TeamAttendanceMember } from "./team";
+import {
+  getManagerActiveShiftReportees,
+  getManagerDirectReportees,
+  getTeamMemberBranch,
+  getTeamMemberDepartment,
+  getTeamMemberDesignation,
+  type TeamAttendanceMember,
+} from "./team";
+import { resolveLastPunchTimestamp, toComparableTimestamp } from "../utils/punchTime";
 
 export type ReporteeDashboardSummary = {
   total: number;
@@ -19,15 +27,21 @@ export type ReporteeDashboardEmployee = {
   id: number;
   employeeFirstName: string;
   employeeLastName: string;
+  employeePhotoUrl?: string | null;
+  branchName?: string | null;
   departmentName: string | null;
   designationName: string | null;
   inTime: string | null;
   outTime: string | null;
+  latestPunchTime?: string | null;
+  lastPunchTime?: string | null;
   statusType: string;
   statusLabel: string;
   statusDisplay: string;
   isLateArrival: boolean;
   hasPunches: boolean;
+  isCheckedIn?: boolean;
+  livePresence?: string | null;
 };
 
 export type ReporteeDashboardResponse = {
@@ -68,6 +82,83 @@ export async function getManagerDirectReporteesDashboard(
   return { date, employees, ...summarizeReportees(employees) };
 }
 
+export type OnDutyReporteesSummary = {
+  count: number;
+  employees: ReporteeDashboardEmployee[];
+  hasMemberList: boolean;
+};
+
+export async function getManagerOnDutyReportees(
+  token: string | null,
+  ownEmployeeId?: number,
+  signal?: AbortSignal,
+): Promise<OnDutyReporteesSummary> {
+  const { members, total, hasMemberList } = await getManagerActiveShiftReportees(token, signal);
+  const filtered = members.filter((employee) => employee.id !== ownEmployeeId);
+  const employees = filtered.map(toReporteeDashboardEmployee);
+
+  return {
+    count: total ?? employees.length,
+    employees,
+    hasMemberList,
+  };
+}
+
+export function applyOffDutyStatusToReportee(
+  employee: ReporteeDashboardEmployee,
+  onDutyIds: Set<number> | null,
+): ReporteeDashboardEmployee {
+  if (!onDutyIds || onDutyIds.has(employee.id)) {
+    return employee;
+  }
+
+  if (employee.hasPunches || employee.isCheckedIn) {
+    return employee;
+  }
+
+  const status = employee.statusType.trim().toUpperCase();
+  if (
+    [
+      "PRESENT",
+      "OT",
+      "LATE_MARK",
+      "SINGLE_PUNCH",
+      "LEAVE",
+      "WEEK_OFF",
+      "HOLIDAY",
+      "REGULARIZATION",
+      "CHECKED_IN",
+      "CHECKED_OUT",
+    ].includes(status)
+  ) {
+    return employee;
+  }
+
+  const display = (employee.statusDisplay || employee.statusLabel || "")
+    .trim()
+    .toLowerCase()
+    .replace(/[-_]/g, " ");
+  if (
+    ["on leave", "weekly off", "week off", "holiday", "present", "checked in", "checked out"].includes(
+      display,
+    )
+  ) {
+    return employee;
+  }
+
+  return {
+    ...employee,
+    statusType: "OFF_DUTY",
+    statusLabel: "Off Duty",
+    statusDisplay: "Off Duty",
+  };
+}
+
+export function isReporteeAbsent(employee: ReporteeDashboardEmployee): boolean {
+  const status = employee.statusType.trim().toUpperCase();
+  return status === "ABSENT" || (status === "HALF_DAY" && !employee.hasPunches);
+}
+
 export function toReporteeDashboardEmployee(member: TeamAttendanceMember): ReporteeDashboardEmployee {
   const inTime = member.checkInTime ?? null;
   const outTime = member.checkOutTime ?? null;
@@ -86,20 +177,67 @@ export function toReporteeDashboardEmployee(member: TeamAttendanceMember): Repor
   else if (status === "week off" || status === "weekly off") statusType = "WEEK_OFF";
   else if (status === "half day") statusType = "HALF_DAY";
 
+  const lastPunchTime = resolveLastPunchTimestamp(member);
+
   return {
     id: member.id,
     employeeFirstName: member.employeeFirstName ?? "",
     employeeLastName: member.employeeLastName ?? "",
-    departmentName: member.departmentName ?? null,
-    designationName: member.designation ?? null,
+    employeePhotoUrl: member.employeePhotoUrl ?? null,
+    branchName: getTeamMemberBranch(member),
+    departmentName: getTeamMemberDepartment(member),
+    designationName: getTeamMemberDesignation(member),
     inTime,
     outTime,
+    latestPunchTime: member.latestPunchTime ?? null,
+    lastPunchTime,
     statusType,
     statusLabel,
     statusDisplay: statusLabel,
     isLateArrival,
     hasPunches,
+    isCheckedIn: member.isCheckedIn,
+    livePresence: member.livePresence ?? null,
   };
+}
+
+export function isReporteeLiveIn(employee: ReporteeDashboardEmployee): boolean {
+  const presence = employee.livePresence?.trim().toUpperCase();
+  if (presence === "IN" || presence === "CHECKED_IN" || presence === "LIVE_IN") return true;
+  if (presence === "OUT" || presence === "CHECKED_OUT" || presence === "LIVE_OUT") return false;
+
+  const statusLabel = (employee.statusLabel || employee.statusDisplay || "").trim().toLowerCase();
+  const statusType = employee.statusType.trim().toUpperCase();
+  if (statusLabel === "checked in" || statusType === "CHECKED_IN") return true;
+  if (statusLabel === "checked out" || statusType === "CHECKED_OUT") return false;
+
+  if (typeof employee.isCheckedIn === "boolean") {
+    return employee.isCheckedIn;
+  }
+
+  const hasIn = Boolean(employee.inTime?.trim());
+  const hasOut = Boolean(employee.outTime?.trim());
+  if (!hasIn && !hasOut) return false;
+  if (hasIn && !hasOut) return true;
+
+  if (hasOut && employee.latestPunchTime?.trim()) {
+    return toComparableTimestamp(employee.latestPunchTime) > toComparableTimestamp(employee.outTime);
+  }
+
+  return false;
+}
+
+export function isReporteeLiveOut(employee: ReporteeDashboardEmployee): boolean {
+  if (isReporteeLiveIn(employee)) return false;
+
+  const presence = employee.livePresence?.trim().toUpperCase();
+  if (presence === "OUT" || presence === "CHECKED_OUT" || presence === "LIVE_OUT") return true;
+
+  const statusLabel = (employee.statusLabel || employee.statusDisplay || "").trim().toLowerCase();
+  const statusType = employee.statusType.trim().toUpperCase();
+  if (statusLabel === "checked out" || statusType === "CHECKED_OUT") return true;
+
+  return Boolean(employee.outTime?.trim());
 }
 
 function summarizeReportees(employees: ReporteeDashboardEmployee[]) {

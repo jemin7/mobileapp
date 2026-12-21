@@ -15,6 +15,7 @@ import { formatEffectiveDate } from "../../api/userPolicies";
 import { AppText as Text } from "../../components/InterTypography";
 import { getResponseStatusDisplay } from "../../components/UserPolicyList";
 import { useEmployeeUserPolicies } from "../../hooks/useEmployeeUserPolicies";
+import { usePullToRefresh } from "../../hooks/usePullToRefresh";
 import { useTheme } from "../../theme/ThemeProvider";
 
 export default function PrivacyAndUserPolicyScreen() {
@@ -27,10 +28,10 @@ export default function PrivacyAndUserPolicyScreen() {
     accessToken,
     policies,
     isInitialLoading,
-    isRefetching,
     errorMessage,
     refetch,
   } = useEmployeeUserPolicies({ refetchOnMount: "always" });
+  const pullToRefresh = usePullToRefresh(() => refetch({ cancelRefetch: false }));
 
   const handleBack = () => {
     if (router.canGoBack()) {
@@ -111,10 +112,11 @@ export default function PrivacyAndUserPolicyScreen() {
             showsVerticalScrollIndicator={false}
             refreshControl={
               <RefreshControl
-                refreshing={isRefetching}
-                onRefresh={() => void refetch()}
+                refreshing={pullToRefresh.refreshing}
+                onRefresh={pullToRefresh.onRefresh}
                 tintColor={colors.primary}
                 colors={[colors.primary]}
+                progressBackgroundColor={colors.surface}
               />
             }
           >

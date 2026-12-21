@@ -2,7 +2,7 @@
 {
   "cli": {
     "version": ">= 24.12.1",
-    "appVersionSource": "remote"
+    "appVersionSource": "local"
   },
   "build": {
     "development": {
@@ -23,7 +23,8 @@
       "environment": "production",
       "autoIncrement": true,
       "android": {
-        "buildType": "app-bundle"
+        "buildType": "app-bundle",
+        "autoIncrement": false
       },
       "ios": {
         "image": "auto"

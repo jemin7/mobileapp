@@ -86,13 +86,31 @@ export function usePagedDeletionRequests(enabled = true) {
     }
   };
 
+  const isEnabled = Boolean(enabled && accessToken && actorKey != null);
+
+  const refreshFirstPage = async () => {
+    if (!isEnabled) return;
+    const existing = queryClient.getQueryData<
+      InfiniteData<PaginatedDeletionRequestsResponse, number>
+    >(queryKey);
+    if (existing && existing.pages.length > 1) {
+      queryClient.setQueryData<
+        InfiniteData<PaginatedDeletionRequestsResponse, number>
+      >(queryKey, {
+        pages: existing.pages.slice(0, 1),
+        pageParams: existing.pageParams.slice(0, 1),
+      });
+    }
+    await query.refetch({ cancelRefetch: false });
+  };
+
   return {
     ...query,
     items,
     totalCount: query.data?.pages[0]?.total ?? items.length,
     loadMore,
     onListScroll,
-    refreshFirstPage: () => queryClient.resetQueries({ queryKey, exact: true }),
+    refreshFirstPage,
   };
 }
 

@@ -74,7 +74,7 @@ export function useCompanySubscription({ refreshOnForeground = false } = {}) {
   return {
     allowsRoute,
     hasModule,
-    isChecking: query.data == null && query.isLoading,
-    isError: query.isError && query.data == null,
+    isChecking: query.data == null && query.isFetching,
+    isError: query.isError && query.data == null && !query.isFetching,
   };
 }

@@ -12,7 +12,7 @@ import { useTheme } from "../theme/ThemeProvider";
 
 type LoadingSkeletonProps = {
   label: string;
-  variant?: "rows" | "cards" | "details" | "metrics" | "messages";
+  variant?: "rows" | "cards" | "details" | "metrics" | "messages" | "summary";
   count?: number;
   style?: StyleProp<ViewStyle>;
 };
@@ -99,12 +99,28 @@ export default function LoadingSkeleton({
               </View>
             ))}
           </View>
+        ) : variant === "summary" ? (
+          <View style={[styles.card, styles.summary, cardSurface]}>
+            {bone(styles.summaryIcon)}
+            <View style={styles.lines}>
+              {bone(styles.primaryLine)}
+              {bone(styles.secondaryLine)}
+            </View>
+            {bone(styles.summaryCount)}
+          </View>
         ) : Array.from({ length: count }, (_, index) => {
           if (variant === "metrics") {
             return (
-              <View key={index} style={[styles.card, styles.metric, cardSurface]}>
-                {bone(styles.metricValue)}
+              <View
+                key={index}
+                style={[
+                  styles.card,
+                  count === 3 ? styles.metricThree : styles.metric,
+                  cardSurface,
+                ]}
+              >
                 {bone(styles.secondaryLine)}
+                {bone(styles.metricValue)}
               </View>
             );
           }
@@ -158,7 +174,25 @@ const styles = StyleSheet.create({
   detailLabel: { width: "34%", height: 11 },
   detailValue: { width: "42%", height: 11 },
   metric: { width: "48.5%", gap: 8 },
-  metricValue: { width: 32, height: 20 },
+  metricThree: {
+    flexGrow: 1,
+    flexBasis: "30%",
+    minWidth: "29%",
+    paddingHorizontal: 13,
+    paddingVertical: 14,
+    borderRadius: 17,
+    gap: 10,
+  },
+  metricValue: { width: 32, height: 22 },
+  summary: {
+    flexDirection: "row",
+    alignItems: "center",
+    padding: 15,
+    borderRadius: 18,
+    gap: 12,
+  },
+  summaryIcon: { width: 45, height: 45, borderRadius: 14 },
+  summaryCount: { width: 28, height: 28, borderRadius: 8 },
   message: { width: "65%", gap: 8 },
   sent: { alignSelf: "flex-end" },
 });

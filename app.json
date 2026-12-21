@@ -1,9 +1,8 @@
-
 {
   "expo": {
     "name": "EN-TIME HR",
     "slug": "HRMS",
-    "version": "1.0.0",
+    "version": "1.0.1",
     "orientation": "portrait",
     "icon": "./assets/images/icon.png",
     "scheme": "hrms",
@@ -20,6 +19,7 @@
     },
     "android": {
       "package": "com.entimehr.app",
+      "versionCode": 9,
       "googleServicesFile": "./google-services.json",
       "adaptiveIcon": {
         "backgroundColor": "#FFFFFF",

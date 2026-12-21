@@ -48,6 +48,7 @@ import {
   usePagedDeletionRequests,
 } from "../hooks/useAccountDeletionRequests";
 import { useEmployeeProfile } from "../hooks/useEmployeeProfile";
+import { usePullToRefresh } from "../hooks/usePullToRefresh";
 import { useTheme } from "../theme/ThemeProvider";
 
 type DeletionScreenTab = "form" | "requests";
@@ -189,6 +190,7 @@ export default function RequestAccountDataDeletionScreen() {
     onListScroll,
     refreshFirstPage,
   } = usePagedDeletionRequests(true);
+  const pullToRefresh = usePullToRefresh(refreshFirstPage);
 
   const hasFocusedOnceRef = useRef(false);
   const refetchRequestsRef = useRef(refetchRequests);
@@ -1004,10 +1006,11 @@ export default function RequestAccountDataDeletionScreen() {
           scrollEventThrottle={32}
           refreshControl={
             <RefreshControl
-              refreshing={requestsRefetching && !requestsLoading}
-              onRefresh={() => void refreshFirstPage()}
+              refreshing={pullToRefresh.refreshing}
+              onRefresh={pullToRefresh.onRefresh}
               tintColor={colors.primary}
               colors={[colors.primary]}
+              progressBackgroundColor={colors.surface}
             />
           }
         >

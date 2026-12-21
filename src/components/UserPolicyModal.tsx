@@ -2,7 +2,6 @@ import { Ionicons } from "@expo/vector-icons";
 import { StatusBar } from "expo-status-bar";
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
-  ActivityIndicator,
   Modal,
   Pressable,
   StyleSheet,
@@ -18,6 +17,7 @@ import {
 } from "../api/userPolicies";
 import { useTheme } from "../theme/ThemeProvider";
 import { AppText as Text } from "./InterTypography";
+import LoadingDots from "./LoadingDots";
 import { UserPolicyList } from "./UserPolicyList";
 
 export type UserPolicyModalProps = {
@@ -108,13 +108,13 @@ export function UserPolicyModal({
   ).length;
   const pendingCount = outstandingPolicies.length;
 
-  const canSubmit =
+  const hasReadySelection =
     policies.length > 0 &&
     outstandingPolicies.length > 0 &&
     checked &&
     canAccept &&
-    !busy &&
     !isLoading;
+  const canSubmit = hasReadySelection && !busy;
 
   const displayError = error || localError;
 
@@ -209,7 +209,12 @@ export function UserPolicyModal({
           <View style={styles.body}>
             {isLoading && policies.length === 0 ? (
               <View style={styles.centerState}>
-                <ActivityIndicator size="large" color={colors.primary} />
+                <LoadingDots
+                  size={11}
+                  gap={9}
+                  color={colors.primary}
+                  accessibilityLabel="Checking your applicable user policies"
+                />
                 <Text style={[styles.stateText, { color: colors.textSecondary }]}>
                   Checking your applicable user policies…
                 </Text>
@@ -264,7 +269,7 @@ export function UserPolicyModal({
                     style={styles.retryButton}
                   >
                     <Text style={[styles.retryText, { color: colors.primary }]}>
-                      Try again
+                      {isLoading ? "Retrying…" : "Try again"}
                     </Text>
                   </Pressable>
                 ) : null}
@@ -300,7 +305,7 @@ export function UserPolicyModal({
 
                 <Pressable
                   accessibilityRole="button"
-                  accessibilityLabel="I Agree & Continue"
+                  accessibilityLabel={busy ? "Saving agreement" : "I Agree & Continue"}
                   accessibilityState={{ disabled: !canSubmit, busy }}
                   disabled={!canSubmit}
                   onPress={() => void handleConfirm()}
@@ -308,17 +313,23 @@ export function UserPolicyModal({
                     styles.primaryButton,
                     {
                       backgroundColor: colors.primary,
-                      opacity: canSubmit ? (pressed ? 0.85 : 1) : 0.45,
+                      opacity: busy
+                        ? 1
+                        : hasReadySelection
+                          ? pressed
+                            ? 0.85
+                            : 1
+                          : 0.45,
                     },
                   ]}
                 >
                   {busy ? (
-                    <View style={styles.buttonLoadingRow}>
-                      <ActivityIndicator color={colors.white} size="small" />
-                      <Text style={[styles.primaryButtonLabel, { color: colors.white }]}>
-                        Saving agreement…
-                      </Text>
-                    </View>
+                    <LoadingDots
+                      color={colors.white}
+                      size={8}
+                      gap={7}
+                      accessibilityLabel="Saving agreement"
+                    />
                   ) : (
                     <Text style={[styles.primaryButtonLabel, { color: colors.white }]}>
                       I Agree & Continue
@@ -326,21 +337,33 @@ export function UserPolicyModal({
                   )}
                 </Pressable>
               </>
-            ) : onRetry && !isLoading ? (
+            ) : onRetry ? (
               <Pressable
                 accessibilityRole="button"
+                accessibilityLabel={isLoading ? "Checking policies" : "Retry"}
+                accessibilityState={{ disabled: isLoading, busy: isLoading }}
+                disabled={isLoading}
                 onPress={() => {
                   setLocalError("");
                   onRetry();
                 }}
                 style={({ pressed }) => [
                   styles.primaryButton,
-                  { backgroundColor: colors.primary, opacity: pressed ? 0.85 : 1 },
+                  { backgroundColor: colors.primary, opacity: isLoading ? 1 : pressed ? 0.85 : 1 },
                 ]}
               >
-                <Text style={[styles.primaryButtonLabel, { color: colors.white }]}>
-                  Retry
-                </Text>
+                {isLoading ? (
+                  <LoadingDots
+                    color={colors.white}
+                    size={8}
+                    gap={7}
+                    accessibilityLabel="Checking policies"
+                  />
+                ) : (
+                  <Text style={[styles.primaryButtonLabel, { color: colors.white }]}>
+                    Retry
+                  </Text>
+                )}
               </Pressable>
             ) : null}
 
@@ -494,11 +517,6 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
     paddingHorizontal: 16,
-  },
-  buttonLoadingRow: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 8,
   },
   primaryButtonLabel: {
     fontSize: 15,

@@ -19,12 +19,15 @@ import {
   TextInput,
   type ScrollViewInstance,
 } from "react-native";
+import OvertimeApprovalDetails from "../../components/OvertimeApprovalDetails";
+import { decideTeamOvertimeRequest, getOvertimeSystemMinutes, type OvertimeDecision } from "../../api/overtime";
 import LoadingSkeleton from "../../components/LoadingSkeleton";
 import { ReimbursementReceiptLinks } from "../../components/ReimbursementReceiptPreview";
 import AttendanceDateSelector from "../../components/attendance/AttendanceDateSelector";
 import { SafeAreaView } from "react-native-safe-area-context";
 
 import { AppText as Text } from "../../components/InterTypography";
+import { usePullToRefresh } from "../../hooks/usePullToRefresh";
 import { useTeamApprovals } from "../../hooks/useTeamApprovals";
 import CursorListFooter from "../../components/CursorListFooter";
 import { useCompanySubscription, useRequestPlanCheck } from "../../hooks/useCompanySubscription";
@@ -46,6 +49,10 @@ import {
 } from "../../api/reimbursement";
 import { useTheme } from "../../theme/ThemeProvider";
 import { formatLeaveType } from "../../api/leave";
+import {
+  getApprovalSortTimestamp,
+  sortApprovalCardsNewestFirst,
+} from "../../utils/approvalSort";
 
 import {
   applyLeaveRange,
@@ -68,6 +75,11 @@ type ApprovalFilter =
   | "advance"
   | "regularisation"
   | "overtime";
+
+const LEAVE_DAY_ROW_MIN_HEIGHT = 44;
+const VISIBLE_LEAVE_DAY_ROWS = 3;
+const LEAVE_DAYS_SCROLL_MAX_HEIGHT =
+  LEAVE_DAY_ROW_MIN_HEIGHT * VISIBLE_LEAVE_DAY_ROWS;
 
 function getEmployeeName(
   employee?: {
@@ -113,6 +125,21 @@ function formatAmount(value?: string | number | null) {
   })}`;
 }
 
+function showResolvedApproval(error: unknown) {
+  if (!(error instanceof Error)) return false;
+
+  const message = error.message.replace(/_/g, " ");
+  if (/\balready\s+(?:been\s+)?approved\b/i.test(message)) {
+    Alert.alert("Already approved", "This request has already been approved.");
+    return true;
+  }
+  if (/\b(?:already\s+(?:been\s+)?(?:processed|decided|rejected|cancelled|canceled|acted on)|no longer pending|not (?:in )?(?:a )?pending(?: state| status)?)\b/i.test(message)) {
+    Alert.alert("Request already updated", "This request is no longer awaiting a decision.");
+    return true;
+  }
+  return false;
+}
+
 export default function ApprovalsScreen() {
   const router = useRouter();
   const queryClient = useQueryClient();
@@ -148,6 +175,8 @@ export default function ApprovalsScreen() {
     useState<LeaveDayStatus["dayType"]>(undefined);
   const [loadingLeaveContext, setLoadingLeaveContext] = useState(false);
   const [actingLeaveId, setActingLeaveId] = useState<number | null>(null);
+  const [savingOvertime, setSavingOvertime] = useState(false);
+  const overtimeDecisionInFlight = useRef(false);
   const [activeFilter, setActiveFilter] = useState<ApprovalFilter>("all");
   const [visibleApprovalCount, setVisibleApprovalCount] = useState(10);
   const [expandedRequest, setExpandedRequest] = useState<{
@@ -155,7 +184,7 @@ export default function ApprovalsScreen() {
     id: number;
   } | null>(null);
 
-  const { data, isLoading, isError, error, isRefetching, refetch } = useTeamApprovals();
+  const { data, isLoading, isError, error, refetch } = useTeamApprovals();
   const checkReimbursementAccess = useRequestPlanCheck("REIMBURSEMENT");
   const { hasModule } = useCompanySubscription();
   const showOvertime = hasModule("OVERTIME");
@@ -167,6 +196,8 @@ export default function ApprovalsScreen() {
 
   useFocusEffect(
     useCallback(() => {
+      setActiveFilter("all");
+      setExpandedRequest(null);
       if (!hasAccessToken || !employeeId) return;
       if (!hasFocusedOnceRef.current) {
         hasFocusedOnceRef.current = true;
@@ -175,6 +206,15 @@ export default function ApprovalsScreen() {
       void refetchRef.current();
     }, [employeeId, hasAccessToken]),
   );
+
+  function showDecisionError(error: unknown, title: string) {
+    if (showResolvedApproval(error)) {
+      void refetch({ cancelRefetch: true });
+      return;
+    }
+
+    Alert.alert(title, error instanceof Error ? error.message : "Please try again.");
+  }
 
   const handleAdvanceDecision = (
     id: number,
@@ -225,12 +265,7 @@ export default function ApprovalsScreen() {
                   `Salary advance request ${status.toLowerCase()} successfully.`,
                 );
               } catch (decisionError) {
-                Alert.alert(
-                  "Unable to update request",
-                  decisionError instanceof Error
-                    ? decisionError.message
-                    : "Please try again.",
-                );
+                showDecisionError(decisionError, "Unable to update request");
               } finally {
                 setActingAdvanceId(null);
               }
@@ -297,12 +332,7 @@ export default function ApprovalsScreen() {
                   `${isWholeClaim ? "Claim" : "Expense"} ${status.toLowerCase()} successfully.`,
                 );
               } catch (decisionError) {
-                Alert.alert(
-                  isWholeClaim ? "Unable to reject claim" : "Unable to update expense",
-                  decisionError instanceof Error
-                    ? decisionError.message
-                    : "Please try again.",
-                );
+                showDecisionError(decisionError, isWholeClaim ? "Unable to reject claim" : "Unable to update expense");
               } finally {
                 setActingReimbursement(null);
               }
@@ -335,12 +365,7 @@ export default function ApprovalsScreen() {
 
                 Alert.alert("Success", "Regularization approved successfully.");
               } catch (decisionError) {
-                Alert.alert(
-                  "Unable to approve",
-                  decisionError instanceof Error
-                    ? decisionError.message
-                    : "Please try again.",
-                );
+                showDecisionError(decisionError, "Unable to approve");
               } finally {
                 setActingRegularisationId(null);
               }
@@ -375,12 +400,7 @@ export default function ApprovalsScreen() {
 
       Alert.alert("Success", "Regularization rejected successfully.");
     } catch (decisionError) {
-      Alert.alert(
-        "Unable to reject",
-        decisionError instanceof Error
-          ? decisionError.message
-          : "Please try again.",
-      );
+      showDecisionError(decisionError, "Unable to reject");
     } finally {
       setActingRegularisationId(null);
     }
@@ -569,12 +589,7 @@ export default function ApprovalsScreen() {
           : "Leave approved successfully.",
       );
     } catch (decisionError) {
-      Alert.alert(
-        "Unable to approve leave",
-        decisionError instanceof Error
-          ? decisionError.message
-          : "Please try again.",
-      );
+      showDecisionError(decisionError, "Unable to approve leave");
     } finally {
       setActingLeaveId(null);
     }
@@ -618,12 +633,7 @@ export default function ApprovalsScreen() {
 
                 Alert.alert("Success", "Leave request rejected.");
               } catch (decisionError) {
-                Alert.alert(
-                  "Unable to reject leave",
-                  decisionError instanceof Error
-                    ? decisionError.message
-                    : "Please try again.",
-                );
+                showDecisionError(decisionError, "Unable to reject leave");
               } finally {
                 setActingLeaveId(null);
               }
@@ -678,12 +688,7 @@ export default function ApprovalsScreen() {
                     : "Revocation declined. The original leave remains approved.",
                 );
               } catch (decisionError) {
-                Alert.alert(
-                  "Unable to process revocation",
-                  decisionError instanceof Error
-                    ? decisionError.message
-                    : "Please try again.",
-                );
+                showDecisionError(decisionError, "Unable to process revocation");
               } finally {
                 setActingLeaveId(null);
               }
@@ -693,6 +698,32 @@ export default function ApprovalsScreen() {
       ],
     );
   };
+  async function handleOvertimeDecision(id: number, decision: OvertimeDecision) {
+    if (!accessToken || !data?.pendingOvertime.some((request) => request.id === id)) {
+      throw new Error("This overtime request is unavailable. Refresh approvals and try again.");
+    }
+    if (overtimeDecisionInFlight.current) {
+      throw new Error("An overtime decision is already in progress.");
+    }
+
+    overtimeDecisionInFlight.current = true;
+    setSavingOvertime(true);
+    try {
+      try {
+        await decideTeamOvertimeRequest(id, decision, accessToken);
+      } catch (decisionError) {
+        if (!showResolvedApproval(decisionError)) throw decisionError;
+      } finally {
+        await refetch({ cancelRefetch: true });
+      }
+    } finally {
+      overtimeDecisionInFlight.current = false;
+      setSavingOvertime(false);
+    }
+  }
+
+  const pullToRefresh = usePullToRefresh(() => refetch({ cancelRefetch: false }));
+
   const counts = useMemo(
     () => ({
       all: data?.pendingCount ?? 0,
@@ -700,7 +731,7 @@ export default function ApprovalsScreen() {
       reimbursement: data?.pendingReimbursements.length ?? 0,
       advance: data?.pendingAdvances.length ?? 0,
       regularisation: data?.pendingRegularisations.length ?? 0,
-      overtime: 0,
+      overtime: data?.pendingOvertime.length ?? 0,
     }),
     [data],
   );
@@ -730,10 +761,14 @@ export default function ApprovalsScreen() {
     : "all";
   const filterScrollRef = useRef<ScrollViewInstance>(null);
   const filterPositions = useRef<Partial<Record<ApprovalFilter, number>>>({});
+  const handleFilterSwipe = useCallback((filter: ApprovalFilter) => {
+    setExpandedRequest(null);
+    setActiveFilter(filter);
+  }, []);
   const statusSwipe = useStatusSwipe(
     filters.map(({ id }) => id),
     visibleActiveFilter,
-    setActiveFilter,
+    handleFilterSwipe,
     filters.length > 1,
   );
 
@@ -743,12 +778,11 @@ export default function ApprovalsScreen() {
     setVisibleApprovalCount(10);
   }, [visibleActiveFilter]);
 
-  const unavailableFilters = allFilters.filter(
-    (filter) => filter.id === "overtime"
-      ? showOvertime && visibleActiveFilter === "overtime"
-      : data?.unavailableCategories.includes(filter.id) &&
-        (visibleActiveFilter === "all" || visibleActiveFilter === filter.id),
+  const unavailableFilters = filters.filter(
+    (filter) => data?.unavailableCategories.includes(filter.id) &&
+      (visibleActiveFilter === "all" || visibleActiveFilter === filter.id),
   );
+  const overtimeRequests = showOvertime ? data?.pendingOvertime ?? [] : [];
 
   const leaveRequests = data?.pendingLeave ?? [];
   const cardColors = {
@@ -756,11 +790,18 @@ export default function ApprovalsScreen() {
     reimbursement: { background: colors.successBackground, icon: colors.success },
     advance: { background: colors.warningBackground, icon: colors.warning },
     regularisation: { background: colors.dangerBackground, icon: colors.danger },
+    overtime: { background: colors.primaryLight, icon: colors.primary },
   };
-  const cards = [
+  const sortReferenceNowMs = Date.now();
+  const cards = sortApprovalCardsNewestFirst([
     ...leaveRequests.map((item) => ({
       kind: "leave" as const,
       id: item.id,
+      sortAt: getApprovalSortTimestamp(item as unknown as Record<string, unknown>, {
+        preferUpdated: item.status === "RevokePending",
+        fallbackDates: [item.fromDate],
+        nowMs: sortReferenceNowMs,
+      }),
       employee: item.manageEmployeeID === employeeId ? "Your request" : getEmployeeName(item.manageEmployee),
       label: "Leave",
       icon: "calendar-outline" as const,
@@ -770,6 +811,11 @@ export default function ApprovalsScreen() {
     ...(data?.pendingReimbursements ?? []).map((item) => ({
       kind: "reimbursement" as const,
       id: item.id,
+      sortAt: getApprovalSortTimestamp(item as unknown as Record<string, unknown>, {
+        extraTimestampSources: item.items ?? [],
+        fallbackDates: [item.date],
+        nowMs: sortReferenceNowMs,
+      }),
       employee: item.manageEmployeeID === employeeId ? "Your request" : getEmployeeName(item.manageEmployee),
       label: "Reimbursement",
       icon: "receipt-outline" as const,
@@ -779,6 +825,9 @@ export default function ApprovalsScreen() {
     ...(data?.pendingAdvances ?? []).map((item) => ({
       kind: "advance" as const,
       id: item.id,
+      sortAt: getApprovalSortTimestamp(item as unknown as Record<string, unknown>, {
+        nowMs: sortReferenceNowMs,
+      }),
       employee: item.manageEmployeeID === employeeId ? "Your request" : getEmployeeName(item.manageEmployee),
       label: "Salary advance",
       icon: "wallet-outline" as const,
@@ -788,18 +837,48 @@ export default function ApprovalsScreen() {
     ...(data?.pendingRegularisations ?? []).map((item) => ({
       kind: "regularisation" as const,
       id: item.id,
+      sortAt: getApprovalSortTimestamp(item as unknown as Record<string, unknown>, {
+        extraTimestampSources: [item.approval],
+        fallbackDates: [item.attendanceDate],
+        nowMs: sortReferenceNowMs,
+      }),
       employee: item.manageEmployeeID === employeeId ? "Your request" : getEmployeeName(item.manageEmployee),
       label: "Regularization",
       icon: "time-outline" as const,
       status: item.canApprove ? "Pending" : "Awaiting approval",
       detail: `${formatDate(item.attendanceDate)} · ${item.actualStatus || "—"} → ${item.requestedStatus || "—"}`,
     })),
-  ];
+    ...overtimeRequests.map((item) => ({
+      kind: "overtime" as const,
+      id: item.id,
+      sortAt: getApprovalSortTimestamp(item as unknown as Record<string, unknown>, {
+        preferUpdated: item.changeRequestStatus === "PENDING",
+        fallbackDates: [item.workDate],
+        nowMs: sortReferenceNowMs,
+      }),
+      employee: getEmployeeName(item.employee),
+      label: "Overtime",
+      icon: "time-outline" as const,
+      status: item.changeRequestStatus === "PENDING" ? "Change pending" : "Pending",
+      detail: `${formatDate(item.workDate)} · ${getOvertimeSystemMinutes(item)} min`,
+    })),
+  ]);
   const visibleCards = cards.filter((card) =>
     visibleActiveFilter === "all" || card.kind === visibleActiveFilter,
   );
+  const expandedOvertime = expandedRequest?.kind === "overtime"
+    ? overtimeRequests.find(({ id }) => id === expandedRequest.id)
+    : undefined;
   const expandedDetails = expandedRequest ? (
     <>
+      {expandedOvertime && (
+        <OvertimeApprovalDetails
+          key={expandedOvertime.id}
+          request={expandedOvertime}
+          busy={savingOvertime}
+          onDecision={(decision) => handleOvertimeDecision(expandedOvertime.id, decision)}
+        />
+      )}
       {expandedRequest?.kind === "leave" && data &&
         leaveRequests.filter((item) => item.id === expandedRequest.id).map((item) => (
           <View key={`leave-${item.id}`}>
@@ -916,7 +995,11 @@ export default function ApprovalsScreen() {
                   Date: {formatDate(item.date)}
                 </Text>
                 <View style={{ gap: 12, marginTop: 6 }}>
-                  {pendingItems.map((expense) => (
+                  {pendingItems.map((expense) => {
+                    const receiptUrls = parseReimbursementReceiptUrls(expense.receiptUrls);
+                    const hasReceipt =
+                      receiptUrls.length > 0 || Boolean(expense.attachment?.trim());
+                    return (
                     <View
                       key={expense.id}
                       style={{
@@ -949,12 +1032,14 @@ export default function ApprovalsScreen() {
                         </Text>
                       </View>
 
-                      <ReimbursementReceiptLinks
-                        attachment={expense.attachment}
-                        receiptUrls={parseReimbursementReceiptUrls(expense.receiptUrls)}
-                        expense={{ claimId: item.id, itemId: expense.id, employeeId: item.manageEmployeeID }}
-                        label="Preview receipt"
-                      />
+                      {hasReceipt ? (
+                        <ReimbursementReceiptLinks
+                          attachment={expense.attachment}
+                          receiptUrls={receiptUrls}
+                          expense={{ claimId: item.id, itemId: expense.id, employeeId: item.manageEmployeeID }}
+                          label="Preview receipt"
+                        />
+                      ) : null}
 
                       <View style={{ flexDirection: "row", gap: 9 }}>
                         <Pressable
@@ -1025,7 +1110,8 @@ export default function ApprovalsScreen() {
                         </Pressable>
                       </View>
                     </View>
-                  ))}
+                    );
+                  })}
                 </View>
                 <Pressable
                   accessibilityRole="button"
@@ -1229,18 +1315,15 @@ export default function ApprovalsScreen() {
           <Text style={styles.title}>Team Approvals</Text>
           <Text style={styles.subtitle}>Review requests from your team</Text>
         </View>
-
-        <Pressable
-          onPress={() => void refetch()}
-          style={styles.refreshButton}
-          accessibilityRole="button"
-          accessibilityLabel="Refresh approvals"
-        >
-          <Ionicons name="refresh-outline" size={21} color={colors.primary} />
-        </Pressable>
       </View>
 
-      {!isLoading && !isError && data?.hasApprovalsAccess && (
+      {isLoading ? (
+        <LoadingSkeleton
+          label="Loading pending approvals"
+          variant="summary"
+          style={styles.summarySkeleton}
+        />
+      ) : !isError && data?.hasApprovalsAccess ? (
         <View style={styles.summaryCard}>
           <View style={styles.summaryIcon}>
             <Ionicons
@@ -1259,7 +1342,7 @@ export default function ApprovalsScreen() {
 
           <Text style={styles.summaryCount}>{data?.pendingCount ?? 0}</Text>
         </View>
-      )}
+      ) : null}
 
       {data?.hasApprovalsAccess !== false && (
         <ScrollView
@@ -1304,7 +1387,7 @@ export default function ApprovalsScreen() {
                       selected && styles.filterCountTextActive,
                     ]}
                   >
-                    {filter.id === "overtime" ? "–" : counts[filter.id]}
+                    {String(counts[filter.id])}
                   </Text>
                 </View>
               </Pressable>
@@ -1349,104 +1432,105 @@ export default function ApprovalsScreen() {
           </Text>
         </View>
       ) : (
-        <ScrollView
-          {...statusSwipe}
-          onScroll={({ nativeEvent: { contentOffset, contentSize, layoutMeasurement } }) => {
-            if (visibleApprovalCount < visibleCards.length &&
-              contentSize.height - contentOffset.y - layoutMeasurement.height < 160) {
-              setVisibleApprovalCount(visibleApprovalCount + 10);
+        <View style={styles.list} collapsable={false} {...statusSwipe}>
+          <ScrollView
+            onScroll={({ nativeEvent: { contentOffset, contentSize, layoutMeasurement } }) => {
+              if (visibleApprovalCount < visibleCards.length &&
+                contentSize.height - contentOffset.y - layoutMeasurement.height < 160) {
+                setVisibleApprovalCount(visibleApprovalCount + 10);
+              }
+            }}
+            scrollEventThrottle={32}
+            style={styles.list}
+            keyboardShouldPersistTaps="handled"
+            contentContainerStyle={styles.listContent}
+            showsVerticalScrollIndicator={false}
+            refreshControl={
+              <RefreshControl
+                refreshing={pullToRefresh.refreshing}
+                onRefresh={pullToRefresh.onRefresh}
+                tintColor={colors.primary}
+                colors={[colors.primary]}
+                progressBackgroundColor={colors.surface}
+              />
             }
-          }}
-          scrollEventThrottle={32}
-          style={styles.list}
-          contentContainerStyle={styles.listContent}
-          showsVerticalScrollIndicator={false}
-          refreshControl={
-            <RefreshControl
-              refreshing={isRefetching && !isLoading}
-              onRefresh={() => void refetch()}
-              tintColor={colors.primary}
-              colors={[colors.primary]}
-            />
-          }
-        >
-          {unavailableFilters.length > 0 && (
-            <View style={styles.emptyContainer}>
-              <Text style={styles.emptyMessage}>
-                {visibleActiveFilter === "overtime"
-                  ? "Overtime approvals aren’t available on mobile yet."
-                  : `Couldn’t load ${unavailableFilters.map((filter) => filter.label).join(", ")} approvals.`}
-              </Text>
-              <Pressable onPress={() => void refetch()} style={styles.retryButton}>
-                <Text style={styles.retryText}>Try again</Text>
-              </Pressable>
-            </View>
-          )}
-          {visibleActiveFilter === "regularisation" && data?.regularisationUnavailableReason && (
-            <View style={styles.emptyContainer}>
-              <Text style={styles.emptyMessage}>
-                {data.regularisationUnavailableReason}
-              </Text>
-            </View>
-          )}
-          {visibleCards.slice(0, visibleApprovalCount).map((card) => {
-            const isExpanded = expandedRequest?.kind === card.kind && expandedRequest.id === card.id;
-            const palette = cardColors[card.kind];
-            const status = card.status === "RevokePending" ? "Revoke Pending" : card.status;
-
-            return (
-              <View key={`${card.kind}-${card.id}`} style={styles.card}>
-                <Pressable
-                  onPress={() => setExpandedRequest(isExpanded ? null : { kind: card.kind, id: card.id })}
-                  accessibilityRole="button"
-                  accessibilityState={{ expanded: isExpanded }}
-                  accessibilityLabel={`${card.label}, ${card.employee}, ${card.status}, ${card.detail}`}
-                >
-                  <View style={styles.cardTop}>
-                    <View style={[styles.cardIcon, { backgroundColor: palette.background }]}>
-                      <Ionicons name={card.icon} size={21} color={palette.icon} />
-                    </View>
-                    <View style={styles.cardMain}>
-                      <Text style={styles.employeeName} numberOfLines={1}>{card.employee}</Text>
-                      <Text style={styles.cardCategory} numberOfLines={1}>{card.label}</Text>
-                      <Text style={styles.detailText} numberOfLines={2}>{card.detail}</Text>
-                    </View>
-                    <View style={[styles.statusBadge, { backgroundColor: colors.warningBackground }]}>
-                      <Text style={[styles.statusText, { color: colors.warning }]}>{status}</Text>
-                    </View>
-                    <Ionicons
-                      name={isExpanded ? "chevron-up" : "chevron-down"}
-                      size={18}
-                      color={colors.textSecondary}
-                    />
-                  </View>
+          >
+            {unavailableFilters.length > 0 && (
+              <View style={styles.emptyContainer}>
+                <Text style={styles.emptyMessage}>
+                  {`Couldn't load ${unavailableFilters.map((filter) => filter.label).join(", ")} approvals.`}
+                </Text>
+                <Pressable onPress={() => void refetch()} style={styles.retryButton}>
+                  <Text style={styles.retryText}>Try again</Text>
                 </Pressable>
-                {isExpanded ? expandedDetails : null}
               </View>
-            );
-          })}
-
-          {counts[visibleActiveFilter] === 0 &&
-            unavailableFilters.length === 0 &&
-            !(visibleActiveFilter === "regularisation" && data?.regularisationUnavailableReason) && (
-            <View style={styles.emptyContainer}>
-              <View style={styles.emptyIcon}>
-                <Ionicons
-                  name="checkmark-done-outline"
-                  size={30}
-                  color={colors.success}
-                />
+            )}
+            {visibleActiveFilter === "regularisation" && data?.regularisationUnavailableReason && (
+              <View style={styles.emptyContainer}>
+                <Text style={styles.emptyMessage}>
+                  {data.regularisationUnavailableReason}
+                </Text>
               </View>
+            )}
+            {visibleCards.slice(0, visibleApprovalCount).map((card) => {
+              const isExpanded = expandedRequest?.kind === card.kind && expandedRequest.id === card.id;
+              const palette = cardColors[card.kind];
+              const status = card.status === "RevokePending" ? "Revoke Pending" : card.status;
 
-              <Text style={styles.emptyTitle}>No pending approvals</Text>
+              return (
+                <View key={`${card.kind}-${card.id}`} style={styles.card}>
+                  <Pressable
+                    onPress={() => setExpandedRequest(isExpanded ? null : { kind: card.kind, id: card.id })}
+                    accessibilityRole="button"
+                    accessibilityState={{ expanded: isExpanded }}
+                    accessibilityLabel={`${card.label}, ${card.employee}, ${card.status}, ${card.detail}`}
+                  >
+                    <View style={styles.cardTop}>
+                      <View style={[styles.cardIcon, { backgroundColor: palette.background }]}>
+                        <Ionicons name={card.icon} size={21} color={palette.icon} />
+                      </View>
+                      <View style={styles.cardMain}>
+                        <Text style={styles.employeeName} numberOfLines={1}>{card.employee}</Text>
+                        <Text style={styles.cardCategory} numberOfLines={1}>{card.label}</Text>
+                        <Text style={styles.detailText} numberOfLines={2}>{card.detail}</Text>
+                      </View>
+                      <View style={[styles.statusBadge, { backgroundColor: colors.warningBackground }]}>
+                        <Text style={[styles.statusText, { color: colors.warning }]}>{status}</Text>
+                      </View>
+                      <Ionicons
+                        name={isExpanded ? "chevron-up" : "chevron-down"}
+                        size={18}
+                        color={colors.textSecondary}
+                      />
+                    </View>
+                  </Pressable>
+                  {isExpanded ? expandedDetails : null}
+                </View>
+              );
+            })}
 
-              <Text style={styles.emptyMessage}>
-                There are no requests in this category right now.
-              </Text>
-            </View>
-          )}
-          <CursorListFooter hasMore={visibleApprovalCount < visibleCards.length} loading={false} failed={false} onLoadMore={() => setVisibleApprovalCount(visibleApprovalCount + 10)} />
-        </ScrollView>
+            {visibleCards.length === 0 &&
+              unavailableFilters.length === 0 &&
+              !(visibleActiveFilter === "regularisation" && data?.regularisationUnavailableReason) && (
+              <View style={styles.emptyContainer}>
+                <View style={styles.emptyIcon}>
+                  <Ionicons
+                    name="checkmark-done-outline"
+                    size={30}
+                    color={colors.success}
+                  />
+                </View>
+
+                <Text style={styles.emptyTitle}>No pending approvals</Text>
+
+                <Text style={styles.emptyMessage}>
+                  There are no requests in this category right now.
+                </Text>
+              </View>
+            )}
+            <CursorListFooter hasMore={visibleApprovalCount < visibleCards.length} loading={false} failed={false} onLoadMore={() => setVisibleApprovalCount(visibleApprovalCount + 10)} />
+          </ScrollView>
+        </View>
       )}
       <Modal
         visible={rejectionTarget !== null}
@@ -1637,6 +1721,7 @@ export default function ApprovalsScreen() {
             </View>
 
             <ScrollView
+              nestedScrollEnabled
               keyboardShouldPersistTaps="handled"
               contentContainerStyle={{ padding: 16, gap: 16 }}
             >
@@ -1858,48 +1943,59 @@ export default function ApprovalsScreen() {
                         borderColor: colors.border,
                       }}
                     >
-                      {leaveApprovalDays.map((day) => (
-                        <Pressable
-                          key={day.date}
-                          disabled={
-                            !selectedLeaveType || actingLeaveId !== null
-                          }
-                          onPress={() => handleLeaveDayPress(day.date)}
-                          style={{
-                            paddingHorizontal: 12,
-                            paddingVertical: 12,
-                            flexDirection: "row",
-                            alignItems: "center",
-                            justifyContent: "space-between",
-                            backgroundColor: day.status
-                              ? colors.successBackground
-                              : colors.surface,
-                            borderBottomWidth: 1,
-                            borderBottomColor: colors.border,
-                          }}
-                        >
-                          <Text
-                            style={{ color: colors.textPrimary, fontSize: 12 }}
-                          >
-                            {formatDate(day.date)}
-                          </Text>
-
-                          <Text
+                      <ScrollView
+                        nestedScrollEnabled
+                        keyboardShouldPersistTaps="handled"
+                        showsVerticalScrollIndicator={
+                          leaveApprovalDays.length > VISIBLE_LEAVE_DAY_ROWS
+                        }
+                        style={{ maxHeight: LEAVE_DAYS_SCROLL_MAX_HEIGHT }}
+                      >
+                        {leaveApprovalDays.map((day, index) => (
+                          <Pressable
+                            key={day.date}
+                            disabled={
+                              !selectedLeaveType || actingLeaveId !== null
+                            }
+                            onPress={() => handleLeaveDayPress(day.date)}
                             style={{
-                              color: day.status
-                                ? colors.success
-                                : colors.textSecondary,
-                              fontSize: 11,
-                              fontWeight: "700",
+                              minHeight: LEAVE_DAY_ROW_MIN_HEIGHT,
+                              paddingHorizontal: 12,
+                              paddingVertical: 11,
+                              flexDirection: "row",
+                              alignItems: "center",
+                              justifyContent: "space-between",
+                              backgroundColor: day.status
+                                ? colors.successBackground
+                                : colors.surface,
+                              borderBottomWidth:
+                                index !== leaveApprovalDays.length - 1 ? 1 : 0,
+                              borderBottomColor: colors.border,
                             }}
                           >
-                            {day.status || "Not approved"}
-                            {day.status === "ShortLeave" && day.dayType
-                              ? ` (${day.dayType})`
-                              : ""}
-                          </Text>
-                        </Pressable>
-                      ))}
+                            <Text
+                              style={{ color: colors.textPrimary, fontSize: 12 }}
+                            >
+                              {formatDate(day.date)}
+                            </Text>
+
+                            <Text
+                              style={{
+                                color: day.status
+                                  ? colors.success
+                                  : colors.textSecondary,
+                                fontSize: 11,
+                                fontWeight: "700",
+                              }}
+                            >
+                              {day.status || "Not approved"}
+                              {day.status === "ShortLeave" && day.dayType
+                                ? ` (${day.dayType})`
+                                : ""}
+                            </Text>
+                          </Pressable>
+                        ))}
+                      </ScrollView>
                     </View>
 
                     <Text style={{ color: colors.textSecondary, fontSize: 11 }}>
@@ -2050,15 +2146,9 @@ function createStyles(colors: TeamColors) {
       fontSize: 12,
       color: colors.textSecondary,
     },
-    refreshButton: {
-      width: 40,
-      height: 40,
-      borderRadius: 13,
-      alignItems: "center",
-      justifyContent: "center",
-      backgroundColor: colors.surface,
-      borderWidth: 1,
-      borderColor: colors.border,
+    summarySkeleton: {
+      paddingHorizontal: 17,
+      marginBottom: 14,
     },
     summaryCard: {
       marginHorizontal: 17,

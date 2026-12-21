@@ -7,6 +7,7 @@ import {
   ActivityIndicator,
   Pressable,
   FlatList,
+  RefreshControl,
   StyleSheet,
   View,
 } from "react-native";
@@ -19,9 +20,12 @@ import {
 import { SafeAreaView } from "react-native-safe-area-context";
 
 import type { TaskProject } from "../../api/tasks";
+import { usePullToRefresh } from "../../hooks/usePullToRefresh";
 import { useTaskCreationPermissions, useTasks } from "../../hooks/useTasks";
 import { useTheme } from "../../theme/ThemeProvider";
 import { useManagerScope } from "../../hooks/useManagerScope";
+import { formatReadableErrorReason, isModuleAccessDeniedError } from "../../api/client";
+import { useCompanySubscription } from "../../hooks/useCompanySubscription";
 
 type TaskStatus = "Completed" | "Open" | "Work In Progress" | "Reopened";
 
@@ -75,13 +79,27 @@ function getTaskStatusLabel(status?: string | null) {
   return labels[normalized || ""] || status?.trim() || "Unknown status";
 }
 
+function getTaskFilterStatus(status?: string | null) {
+  const label = getTaskStatusLabel(status);
+  switch (label) {
+    case "Scheduled":
+      return "Open";
+    case "Rescheduled":
+      return "Reopened";
+    case "On-Hold":
+      return "Work In Progress";
+    default:
+      return label;
+  }
+}
+
 function getTaskStatusCount(
   statusCounts: Record<string, number> | undefined,
   targetStatus: TaskStatus,
 ) {
   return Object.entries(statusCounts ?? {}).reduce(
     (total, [rawStatus, count]) =>
-      getTaskStatusLabel(rawStatus) === targetStatus
+      getTaskFilterStatus(rawStatus) === targetStatus
         ? total + (Number(count) || 0)
         : total,
     0,
@@ -89,8 +107,10 @@ function getTaskStatusCount(
 }
 
 function getErrorMessage(error: unknown) {
-  if (error instanceof Error && error.message.trim()) return error.message;
-  return "We couldn't load your tasks. Please try again.";
+  if (isModuleAccessDeniedError(error)) {
+    return "Task access is not enabled for your account.";
+  }
+  return formatReadableErrorReason(error, "We couldn't load your tasks. Please try again.");
 }
 
 export default function TasksScreen() {
@@ -104,26 +124,56 @@ export default function TasksScreen() {
     const timer = setTimeout(() => setServerSearch(searchQuery.trim()), 250);
     return () => clearTimeout(timer);
   }, [searchQuery]);
-  const [selectedStatus, setSelectedStatus] = useState<TaskStatus | null>(null);
+  const [statusSelection, setSelectedStatus] = useState<TaskStatus | null>();
+  const selectedStatus = statusSelection === undefined ? (hasReportees ? "Open" : null) : statusSelection;
   const statusSwipe = useStatusSwipe(TASK_STATUS_FILTERS, selectedStatus, setSelectedStatus);
 
+  const listOptions = {
+    assignedToMe: !hasReportees,
+    search: serverSearch,
+    limit: 20,
+  };
+  const { hasModule } = useCompanySubscription();
+  const filterLocally = hasModule("SITE_VISIT_TASK") &&
+    (selectedStatus === "Open" || selectedStatus === "Reopened" || selectedStatus === "Work In Progress");
+  const allTasks = useTasks({
+    ...listOptions,
+    includeStatusCounts: true,
+    loadAllPages: filterLocally,
+  });
+  const filteredTasks = useTasks({
+    ...listOptions,
+    enabled: selectedStatus !== null && !filterLocally,
+    status: selectedStatus === "Reopened" ? "Reopen" : (selectedStatus ?? undefined),
+  });
+  const usesAllTasks = selectedStatus === null || filterLocally;
   const {
     data, error, isError, isLoading, isRefetching, refetch,
     hasNextPage, isFetching, isFetchingNextPage, isFetchNextPageError, fetchNextPage,
-  } = useTasks({
-    assignedToMe: !hasReportees,
-    search: serverSearch,
-    status:
-      selectedStatus === "Reopened" ? "Reopen" : (selectedStatus ?? undefined),
+  } = usesAllTasks ? allTasks : filteredTasks;
+  const statusCounts = allTasks.data?.statusCounts;
 
-    limit: 20,
-  });
-
-  const tasks = data?.items ?? [];
+  const items = data?.items ?? [];
+  const tasks = filterLocally
+    ? items.filter((task) => getTaskFilterStatus(task.status) === selectedStatus)
+    : items;
+  const resultCount = filterLocally
+    ? hasNextPage
+      ? statusCounts && selectedStatus ? getTaskStatusCount(statusCounts, selectedStatus) : undefined
+      : tasks.length
+    : data?.total ?? tasks.length;
+  const loadingMatches = filterLocally && tasks.length === 0 && hasNextPage && !isFetchNextPageError;
   const styles = createStyles(colors);
   const loadMore = () => {
     if (hasNextPage && !isFetching) void fetchNextPage({ cancelRefetch: false });
   };
+
+  const pullToRefresh = usePullToRefresh(() =>
+    Promise.all([
+      allTasks.refetch({ cancelRefetch: false }),
+      usesAllTasks ? undefined : filteredTasks.refetch({ cancelRefetch: false }),
+    ]),
+  );
 
   const handleBack = () => {
     if (router.canGoBack()) router.back();
@@ -190,6 +240,15 @@ export default function TasksScreen() {
           keyboardShouldPersistTaps="handled"
           onEndReached={isFetchNextPageError ? undefined : loadMore}
           onEndReachedThreshold={0.4}
+          refreshControl={
+            <RefreshControl
+              refreshing={pullToRefresh.refreshing}
+              onRefresh={pullToRefresh.onRefresh}
+              tintColor={colors.primary}
+              colors={[colors.primary]}
+              progressBackgroundColor={colors.surface}
+            />
+          }
           contentContainerStyle={[styles.content, canCreate && styles.contentWithCreateButton]}
           ListHeaderComponent={
             <>
@@ -233,7 +292,7 @@ export default function TasksScreen() {
             <View style={styles.statusScrollContent}>
               {TASK_STATUSES.map((status) => {
                 const selected = selectedStatus === status;
-                const count = getTaskStatusCount(data?.statusCounts, status);
+                const count = getTaskStatusCount(statusCounts, status);
                 return (
                   <Pressable
                     key={status === "Work In Progress" ? "WIP" : status}
@@ -261,7 +320,7 @@ export default function TasksScreen() {
                       {status === "Work In Progress" ? "WIP" : status}
                     </Text>
 
-                    {data?.statusCounts ? (
+                    {statusCounts ? (
                       <View
                         style={[
                           styles.statusCountBadge,
@@ -274,7 +333,7 @@ export default function TasksScreen() {
                             selected && styles.statusCountTextSelected,
                           ]}
                         >
-                          {count > 99 ? "99+" : count}
+                          {count}
                         </Text>
                       </View>
                     ) : null}
@@ -291,11 +350,11 @@ export default function TasksScreen() {
               </Text>
               <Text style={styles.resultsSubtitle}>Tasks in this category</Text>
             </View>
-            {!isLoading && !isError && (
+            {!isLoading && !isError && resultCount !== undefined && (
               <View style={styles.resultsCountPill}>
                 <Text style={styles.resultsCount}>
-                  {data?.total ?? tasks.length}{" "}
-                  {data?.total === 1 ? "task" : "tasks"}
+                  {resultCount}{" "}
+                  {resultCount === 1 ? "task" : "tasks"}
                 </Text>
               </View>
             )}
@@ -303,7 +362,7 @@ export default function TasksScreen() {
             </>
           }
           ListEmptyComponent={
-          isLoading ? (
+          isLoading || loadingMatches ? (
             <LoadingSkeleton label="Loading tasks" variant="cards" />
           ) : isError && tasks.length === 0 ? (
             <View style={styles.stateCard}>

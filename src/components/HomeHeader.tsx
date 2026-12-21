@@ -1,8 +1,8 @@
-import { useEffect, useState } from "react";
 import { Image, Pressable, StyleSheet, View } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 import { AppText as Text } from "./InterTypography";
 
+import { useEmployeePhotoUri } from "../hooks/useEmployeeProfile";
 import { useTheme } from "../theme/ThemeProvider";
 import HomeNavigationDrawer from "./HomeNavigationDrawer";
 type HomeHeaderProps = {
@@ -42,11 +42,7 @@ export default function HomeHeader({
 
   const styles = createStyles(colors);
   const greeting = getGreeting();
-  const [photoError, setPhotoError] = useState(false);
-
-  useEffect(() => {
-    setPhotoError(false);
-  }, [photoUri]);
+  const { photoUri: resolvedPhotoUri, handlePhotoError } = useEmployeePhotoUri(photoUri);
 
   return (
     <View style={styles.container}>
@@ -63,16 +59,16 @@ export default function HomeHeader({
             accessibilityRole={onProfilePress ? "button" : undefined}
             accessibilityLabel={onProfilePress ? "View profile" : undefined}
           >
-            {photoUri && !photoError ? (
+            {resolvedPhotoUri ? (
               <Image
-                source={{ uri: photoUri }}
+                source={{ uri: resolvedPhotoUri }}
                 style={styles.avatarImage}
                 resizeMode="cover"
                 onError={(event) => {
                   if (__DEV__) {
-                    console.warn("[PROFILE] HomeHeader photo load error", photoUri, event.nativeEvent?.error);
+                    console.warn("[PROFILE] HomeHeader photo load error", resolvedPhotoUri, event.nativeEvent?.error);
                   }
-                  setPhotoError(true);
+                  handlePhotoError();
                 }}
               />
             ) : (

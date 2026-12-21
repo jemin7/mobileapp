@@ -30,10 +30,16 @@ import {
   refreshMobileSession,
 } from "../api/auth";
 import { ApiError, configureMobileAuth } from "../api/client";
+import { getUnreadNotificationsStorageKey } from "../api/notifications";
 import { beginMobilePushSession, endMobilePushSession } from "../notifications/mobilePushRegistration";
+import {
+  clearNotificationTimeMemoryCache,
+  getNotificationTimeCacheKey,
+} from "../utils/notificationTime";
 const ACCESS_TOKEN_KEY = "hrms_access_token";
 const REFRESH_TOKEN_KEY = "hrms_refresh_token";
 const USER_KEY = "hrms_user";
+export const MOBILE_POLICY_CLEARANCE_KEY = "hrms_mobile_policy_clearance";
 export const PENDING_MOBILE_POLICY_SESSION_KEY = "hrms_pending_mobile_policy_session";
 
 type AuthContextValue = {
@@ -121,6 +127,7 @@ export function AuthProvider({ children }: PropsWithChildren) {
       SecureStore.deleteItemAsync(REFRESH_TOKEN_KEY),
       SecureStore.deleteItemAsync(USER_KEY),
       SecureStore.deleteItemAsync(PENDING_MOBILE_POLICY_SESSION_KEY),
+      SecureStore.deleteItemAsync(MOBILE_POLICY_CLEARANCE_KEY),
     ]);
   }
 
@@ -291,6 +298,7 @@ export function AuthProvider({ children }: PropsWithChildren) {
     await Promise.all([
       SecureStore.setItemAsync(REFRESH_TOKEN_KEY, response.refreshToken),
       SecureStore.setItemAsync(USER_KEY, JSON.stringify(response.user)),
+      SecureStore.deleteItemAsync(MOBILE_POLICY_CLEARANCE_KEY),
       SecureStore.deleteItemAsync(ACCESS_TOKEN_KEY),
     ]);
 
@@ -349,19 +357,36 @@ export function AuthProvider({ children }: PropsWithChildren) {
       }
 
       cacheNamespaceRef.current = null;
-      // Remove only this employee's local chat preferences.
+      const keysToRemove: string[] = [];
       if (
         typeof employeeId === "number" &&
         Number.isSafeInteger(employeeId) &&
         employeeId > 0
       ) {
+        keysToRemove.push(`im-read-${employeeId}`, `im-archived-${employeeId}`);
+      }
+      if (user?.id) {
+        keysToRemove.push(
+          getUnreadNotificationsStorageKey({
+            companyId: user.companyID ?? user.activeCompanyID ?? null,
+            userId: user.id,
+            employeeId: typeof employeeId === "number" ? employeeId : undefined,
+          }),
+        );
+        const timeCacheKey = getNotificationTimeCacheKey(
+          user.companyID,
+          user.id,
+        );
+        if (timeCacheKey) {
+          keysToRemove.push(timeCacheKey);
+          clearNotificationTimeMemoryCache(timeCacheKey);
+        }
+      }
+      if (keysToRemove.length > 0) {
         try {
-          await AsyncStorage.multiRemove([
-            `im-read-${employeeId}`,
-            `im-archived-${employeeId}`,
-          ]);
+          await AsyncStorage.multiRemove(keysToRemove);
         } catch (error) {
-          console.warn("Could not clear local chat preferences:", error);
+          console.warn("Could not clear local notification/chat preferences:", error);
         }
       }
 

@@ -8,20 +8,32 @@ export function useCursorList<Item extends { id: number | string }>(
   queryKey: readonly unknown[],
   enabled: boolean,
   fetchPage: (cursor: string | null, signal: AbortSignal) => Promise<CursorPage<Item>>,
+  options?: { staleTime?: number; getItemKey?: (item: Item) => string | number },
 ) {
   const queryClient = useQueryClient();
+  const getItemKey = options?.getItemKey;
   const query = useInfiniteQuery<CursorPage<Item>, Error, InfiniteData<CursorPage<Item>, string | null>, readonly unknown[], string | null>({
     queryKey,
     enabled,
     initialPageParam: null,
+    staleTime: options?.staleTime,
     queryFn: ({ pageParam, signal }) => fetchPage(pageParam, signal),
     getNextPageParam: (page) => page.nextCursor ?? undefined,
   });
 
   const data = useMemo(() => {
     if (!query.data) return undefined;
-    return [...new Map(query.data.pages.flatMap((page) => page.items.map((item) => [item.id, item] as const))).values()];
-  }, [query.data]);
+    const unique = new Map<string | number, Item>();
+    for (const page of query.data.pages) {
+      for (const item of page.items) {
+        const key = getItemKey ? getItemKey(item) : item.id;
+        if (!unique.has(key)) {
+          unique.set(key, item);
+        }
+      }
+    }
+    return [...unique.values()];
+  }, [getItemKey, query.data]);
 
   const loadMore = () => {
     if (query.hasNextPage && !query.isFetching) {
@@ -36,11 +48,23 @@ export function useCursorList<Item extends { id: number | string }>(
     }
   };
 
+  const refreshFirstPage = async () => {
+    if (!enabled) return;
+    const existing = queryClient.getQueryData<InfiniteData<CursorPage<Item>, string | null>>(queryKey);
+    if (existing && existing.pages.length > 1) {
+      queryClient.setQueryData<InfiniteData<CursorPage<Item>, string | null>>(queryKey, {
+        pages: existing.pages.slice(0, 1),
+        pageParams: existing.pageParams.slice(0, 1),
+      });
+    }
+    await query.refetch({ cancelRefetch: false });
+  };
+
   return {
     ...query,
     data,
     loadMore,
     onListScroll,
-    refreshFirstPage: () => queryClient.resetQueries({ queryKey, exact: true }),
+    refreshFirstPage,
   };
 }

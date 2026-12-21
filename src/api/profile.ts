@@ -1,4 +1,10 @@
-import { apiRequest, apiUploadFile, MOBILE_API_URL, resolveBackendFileUrl } from "./client";
+import {
+  apiRequest,
+  apiUploadFile,
+  BACKEND_API_URL,
+  MOBILE_API_URL,
+  resolveBackendFileUrl,
+} from "./client";
 export type EmployeeProfile = {
   id: number;
   employeeID?: string | null;
@@ -20,6 +26,7 @@ export async function getEmployeeProfile(
   const profile = await apiRequest<EmployeeProfile>("/api/mobile/v1/profile/me", {
     method: "GET",
     token,
+    cache: "no-store",
   });
 
   if (__DEV__) {
@@ -37,13 +44,21 @@ export async function getEmployeeProfile(
 }
 
 export function getEmployeePhotoUri(photoUrl?: string | null): string | null {
-  const resolved = resolveBackendFileUrl(photoUrl);
-  if (resolved) return resolved;
-
   const trimmed = photoUrl?.trim();
-  if (!trimmed || !MOBILE_API_URL) return null;
+  if (!trimmed) return null;
 
-  return `${MOBILE_API_URL}${trimmed.startsWith("/") ? trimmed : `/${trimmed}`}`;
+  if (MOBILE_API_URL && trimmed.startsWith(`${MOBILE_API_URL}/uploads/`)) {
+    return BACKEND_API_URL
+      ? `${BACKEND_API_URL}${trimmed.slice(MOBILE_API_URL.length)}`
+      : null;
+  }
+
+  if (/^\/?mobile\/uploads(?:\/|$)/i.test(trimmed)) {
+    const normalized = trimmed.replace(/^\/?mobile(?=\/uploads(?:\/|$))/i, "");
+    return resolveBackendFileUrl(normalized) || null;
+  }
+
+  return resolveBackendFileUrl(trimmed) || null;
 }
 
 export async function uploadEmployeeProfilePhoto(

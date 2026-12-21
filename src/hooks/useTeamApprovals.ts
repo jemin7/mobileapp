@@ -4,6 +4,7 @@ import { useCallback } from "react";
 import { useAuth } from "../auth/AuthProvider";
 import { employeeModuleAccessOptions, managerScopeOptions } from "./managerQueryOptions";
 import { employeeLeaveRequestsOptions } from "./leaveQueryOptions";
+import { getTeamOvertimeRequests } from "../api/overtime";
 import { isCompanyAdmin } from "../api/auth";
 import {
   getTeamReimbursementApprovals,
@@ -29,23 +30,28 @@ export function useTeamApprovals() {
   const employeeId = user?.employee?.id ?? null;
   const { hasModule } = useCompanySubscription();
   const reimbursementEnabled = hasModule("REIMBURSEMENT");
+  const overtimeEnabled = hasModule("OVERTIME");
 
   const query = useQuery({
-    queryKey: ["team-approvals", employeeId, "reporting-scope", user?.companyID, reimbursementEnabled],
+    queryKey: ["team-approvals", employeeId, "reporting-scope", user?.companyID, reimbursementEnabled, overtimeEnabled],
     enabled: Boolean(employeeId && accessToken),
     staleTime: 30_000,
-    refetchOnMount: "always",
     retry: 1,
 
-    queryFn: async () => {
+    queryFn: async ({ signal }) => {
       if (!employeeId || !accessToken) {
         throw new Error("Employee information is unavailable.");
       }
 
-      const employeeAccess = await queryClient.fetchQuery({
-        ...employeeModuleAccessOptions(employeeId, user?.companyID, accessToken),
-        staleTime: 0,
-      });
+      const [employeeAccess, scope] = await Promise.all([
+        queryClient.fetchQuery(
+          employeeModuleAccessOptions(employeeId, user?.companyID, accessToken),
+        ),
+        queryClient.fetchQuery(managerScopeOptions(employeeId, accessToken)).then(
+          (value) => ({ status: "fulfilled" as const, value }),
+          (reason: unknown) => ({ status: "rejected" as const, reason }),
+        ),
+      ]);
 
       const isCompanyOwner = employeeAccess.isCompanyOwner === true || isCompanyAdmin(user);
 
@@ -66,17 +72,18 @@ export function useTeamApprovals() {
         reimbursement: reimbursementEnabled && canViewModule("REIMBURSEMENTS"),
         advance: canViewModule("SALARY_ADVANCES"),
         regularisation: canViewModule("REGULARISATION"),
+        overtime: overtimeEnabled,
       };
 
-      const [scope, leaveResult, reimbursementResult, advanceResult, regularisationResult] =
+      const [leaveResult, reimbursementResult, advanceResult, regularisationResult, overtimeResult] =
         await Promise.allSettled([
-          queryClient.fetchQuery(managerScopeOptions(employeeId, accessToken)),
           moduleAccess.leave
             ? queryClient.fetchQuery(employeeLeaveRequestsOptions(employeeId, accessToken))
             : Promise.resolve([]),
           moduleAccess.reimbursement ? getTeamReimbursementApprovals(employeeId, accessToken) : Promise.resolve([]),
           moduleAccess.advance ? getTeamAdvanceApprovals(employeeId, accessToken) : Promise.resolve([]),
           moduleAccess.regularisation ? getMyRegularisationApprovals(accessToken) : Promise.resolve([]),
+          moduleAccess.overtime ? getTeamOvertimeRequests(accessToken, signal) : Promise.resolve(null),
         ] as const);
 
       const managerScope = scope.status === "fulfilled" ? scope.value : null;
@@ -92,7 +99,14 @@ export function useTeamApprovals() {
         ? "Regularization approvals are unavailable for this account because it is not linked to active employee workflow credentials."
         : null;
 
+      const overtime = overtimeResult.status === "fulfilled" ? overtimeResult.value : null;
+      const pendingOvertime = (overtime?.requests ?? []).filter(
+        (request) => request.companyID === user?.companyID && request.employeeID !== employeeId &&
+          (request.status === "PENDING_APPROVAL" || request.changeRequestStatus === "PENDING"),
+      );
+
       const unavailableCategories = [
+        ...(moduleAccess.overtime && overtimeResult.status === "rejected" ? ["overtime"] : []),
         ...(moduleAccess.leave && (!canLoadTeamRequests || approvalListFailed(leaveResult)) ? ["leave"] : []),
         ...(moduleAccess.reimbursement && (!canLoadTeamRequests || approvalListFailed(reimbursementResult)) ? ["reimbursement"] : []),
         ...(moduleAccess.advance && (!canLoadTeamRequests || approvalListFailed(advanceResult)) ? ["advance"] : []),
@@ -153,25 +167,27 @@ export function useTeamApprovals() {
         pendingReimbursements,
         pendingAdvances,
         pendingRegularisations,
+        pendingOvertime,
         unavailableCategories,
         regularisationUnavailableReason,
         pendingCount:
           pendingLeave.length +
           pendingReimbursements.length +
           pendingAdvances.length +
-          pendingRegularisations.length,
+          pendingRegularisations.length +
+          pendingOvertime.length,
       };
     },
   });
 
   const { refetch: refetchQuery } = query;
-  const refetch = useCallback(async () => {
+  const refetch = useCallback(async (options?: { cancelRefetch?: boolean }) => {
     await queryClient.invalidateQueries({
       queryKey: ["leave", "requests", employeeId],
       exact: true,
       refetchType: "none",
     });
-    return refetchQuery({ cancelRefetch: false });
+    return refetchQuery({ cancelRefetch: options?.cancelRefetch ?? false });
   }, [queryClient, employeeId, refetchQuery]);
 
   return {

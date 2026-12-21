@@ -19,6 +19,7 @@ import AttendanceDateSelector from "../../components/attendance/AttendanceDateSe
 import AttendanceHistoryItem from "../../components/attendance/AttendanceHistoryItem";
 
 import { useAttendanceHistory } from "../../hooks/useAttendance";
+import { usePullToRefresh } from "../../hooks/usePullToRefresh";
 import { useTheme } from "../../theme/ThemeProvider";
 
 export default function AttendanceScreen() {
@@ -48,10 +49,10 @@ export default function AttendanceScreen() {
     data: history = [],
     isLoading,
     isError,
-    isRefetching,
     refetch,
     hasNextPage, isFetching, isFetchingNextPage, isFetchNextPageError, fetchNextPage,
   } = useAttendanceHistory(fromDate, toDate);
+  const pullToRefresh = usePullToRefresh(() => refetch({ cancelRefetch: false }));
   const loadMore = () => {
     if (hasNextPage && !isFetching) void fetchNextPage({ cancelRefetch: false });
   };
@@ -84,12 +85,11 @@ export default function AttendanceScreen() {
         )}
         refreshControl={
           <RefreshControl
-            refreshing={isRefetching && !isLoading}
-            onRefresh={() => {
-              void refetch();
-            }}
+            refreshing={pullToRefresh.refreshing}
+            onRefresh={pullToRefresh.onRefresh}
             tintColor={colors.primary}
             colors={[colors.primary]}
+            progressBackgroundColor={colors.surface}
           />
         }
         ListHeaderComponent={

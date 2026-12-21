@@ -17,6 +17,7 @@ import LoadingSkeleton from "../../components/LoadingSkeleton";
 import { AppText as Text } from "../../components/InterTypography";
 import { SafeAreaView } from "react-native-safe-area-context";
 
+import { usePullToRefresh } from "../../hooks/usePullToRefresh";
 import { useReimbursements } from "../../hooks/useReimbursement";
 import { useTheme } from "../../theme/ThemeProvider";
 import EmployeeFeatureGate from "../../components/EmployeeFeatureGate";
@@ -56,7 +57,6 @@ function ReimbursementScreen() {
   const { colors } = useTheme();
   const [selectedFilter, setSelectedFilter] =
     useState<ReimbursementFilter>("Pending");
-  const [isPullRefreshing, setIsPullRefreshing] = useState(false);
   const styles = createStyles(colors);
 
   const handleBack = () => {
@@ -83,16 +83,10 @@ function ReimbursementScreen() {
     isEnabled,
   } = useReimbursements();
 
-  const handlePullRefresh = async () => {
+  const pullToRefresh = usePullToRefresh(async () => {
     if (!isEnabled) return;
-
-    setIsPullRefreshing(true);
-    try {
-      await refreshFirstPage();
-    } finally {
-      setIsPullRefreshing(false);
-    }
-  };
+    await refreshFirstPage();
+  });
 
   const reimbursementStatusCounts = {
     Pending: reimbursements.filter((item) => item.status === "Pending").length,
@@ -135,10 +129,11 @@ function ReimbursementScreen() {
           scrollEventThrottle={32}
           refreshControl={
             <RefreshControl
-              refreshing={isPullRefreshing}
-              onRefresh={() => void handlePullRefresh()}
+              refreshing={pullToRefresh.refreshing}
+              onRefresh={pullToRefresh.onRefresh}
               tintColor={colors.primary}
               colors={[colors.primary]}
+              progressBackgroundColor={colors.surface}
             />
           }
         >
@@ -182,7 +177,7 @@ function ReimbursementScreen() {
                 </Text>
               )}
             </View>
-            {isFetching && !isLoading && !isPullRefreshing ? (
+            {isFetching && !isLoading && !pullToRefresh.refreshing ? (
               <ActivityIndicator size="small" color={colors.primary} />
             ) : null}
           </View>

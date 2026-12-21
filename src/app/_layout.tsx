@@ -23,6 +23,7 @@ import * as SplashScreen from "expo-splash-screen";
 
 import { useLocationSyncLifecycle } from "../location/useLocationSyncLifecycle";
 import { registerMobilePushToken } from "../notifications/mobilePushRegistration";
+import { MobileNotificationsProvider } from "../notifications/useMobileNotifications";
 
 import * as Notifications from "expo-notifications";
 
@@ -218,7 +219,7 @@ function AppLayout() {
   }
 
   return (
-    <>
+    <MobileNotificationsProvider>
       <StatusBar style={theme === "dark" ? "light" : "dark"} />
 
       <Stack>
@@ -311,7 +312,7 @@ function AppLayout() {
           </Stack.Protected>
         </Stack.Protected>
       </Stack>
-    </>
+    </MobileNotificationsProvider>
   );
 }
 
