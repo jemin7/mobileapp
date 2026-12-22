@@ -1,0 +1,66 @@
+# Default text normalization (consistent LF across Windows, macOS, and Linux)
+* text=auto eol=lf
+
+# Application source, configs, and documentation
+*.ts text eol=lf
+*.tsx text eol=lf
+*.js text eol=lf
+*.jsx text eol=lf
+*.cjs text eol=lf
+*.mjs text eol=lf
+*.json text eol=lf
+*.md text eol=lf
+*.yml text eol=lf
+*.yaml text eol=lf
+
+# Native module sources and build scripts
+*.kt text eol=lf
+*.kts text eol=lf
+*.java text eol=lf
+*.gradle text eol=lf
+*.xml text eol=lf
+*.properties text eol=lf
+*.plist text eol=lf
+*.swift text eol=lf
+*.m text eol=lf
+*.mm text eol=lf
+*.h text eol=lf
+*.sh text eol=lf
+gradlew text eol=lf
+
+# Keep dependency patches strictly LF so patch-package applies cleanly
+*.patch text eol=lf
+
+# Windows batch and command scripts
+*.bat text eol=crlf
+*.cmd text eol=crlf
+gradlew.bat text eol=crlf
+
+# Binary assets and native archives (never alter line endings)
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.webp binary
+*.ico binary
+*.svg binary
+*.ttf binary
+*.otf binary
+*.woff binary
+*.woff2 binary
+*.wasm binary
+*.jar binary
+*.aar binary
+*.so binary
+*.apk binary
+*.aab binary
+*.ipa binary
+*.jks binary
+*.keystore binary
+*.p12 binary
+*.pfx binary
+*.mobileprovision binary
+*.provisionprofile binary
+*.db binary
+*.sqlite binary
+*.sqlite3 binary

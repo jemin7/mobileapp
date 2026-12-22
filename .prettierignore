@@ -1,0 +1,49 @@
+# Dependencies and lockfiles
+node_modules/
+package-lock.json
+package-lock.before-clean-install.json
+
+# Expo and Metro generated outputs
+.expo/
+expo-env.d.ts
+dist/
+web-build/
+*.jsbundle
+
+# Generated native projects and module build artifacts
+android/
+ios/
+modules/**/android/build/
+modules/**/ios/build/
+
+# Dependency patches and backups
+patches/
+*.patch
+*.patch.bak
+*.patch.disabled
+
+# Binary assets
+assets/
+*.png
+*.jpg
+*.jpeg
+*.gif
+*.webp
+*.ico
+*.ttf
+*.otf
+*.wasm
+*.apk
+*.aab
+*.ipa
+*.jks
+*.keystore
+
+# Git backup, logs, and diagnostic artifacts
+.git_backup/
+*.log
+*.csv
+create-expo-module-debug.txt
+ninja-after-fix.txt
+ninja-diagnostic.txt
+step-2-baseline-command-results.md
