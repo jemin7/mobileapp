@@ -1,6 +1,6 @@
 import { Platform } from "react-native";
 
-import { ApiError, apiRequest } from "./client";
+import { ApiError, apiRequest, RequestCancelledError, RequestTimeoutError } from "./client";
 import {
   ActiveDeletionRequestExistsError,
   DeletionSubmissionUnconfirmedError,
@@ -21,9 +21,7 @@ export * from "./accountDeletionRequestsLogic";
 const BASE_PATH = "/account-deletion-requests";
 const CREATE_TIMEOUT_MS = 20_000;
 
-export function resolveDeletionPlatform(
-  os: string = Platform.OS,
-): DeletionRequestPlatform | null {
+export function resolveDeletionPlatform(os: string = Platform.OS): DeletionRequestPlatform | null {
   return resolveDeletionPlatformFromOs(os);
 }
 
@@ -40,7 +38,11 @@ export function formatDeletionRequestError(error: unknown): string {
   }
 
   if (error instanceof Error) {
-    if (error.name === "AbortError") {
+    if (
+      error.name === "AbortError" ||
+      error instanceof RequestTimeoutError ||
+      error instanceof RequestCancelledError
+    ) {
       return "The request timed out. Please check your connection and try again.";
     }
     if (/network request failed|failed to fetch|offline|internet/i.test(error.message)) {

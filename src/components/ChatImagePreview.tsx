@@ -40,7 +40,8 @@ export default function ChatImagePreview({
     }
 
     let cancelled = false;
-    let tempUri: string | null = null;
+    let ownedUri: string | null = null;
+    const controller = new AbortController();
 
     setLoading(true);
     setFailed(false);
@@ -61,22 +62,24 @@ export default function ChatImagePreview({
         }
 
         const candidateUri = `${cacheDir}task-att-${randomUUID()}${ext}`;
-        tempUri = candidateUri;
 
         const result = await apiDownloadWithAuth(
           uri,
           candidateUri,
           accessToken ?? null,
           "image/*",
-          { noStore: true },
+          { noStore: true, signal: controller.signal },
         );
+        ownedUri = result.uri;
 
         if (cancelled) {
-          await FileSystem.deleteAsync(candidateUri, { idempotent: true }).catch(() => undefined);
+          ownedUri = null;
+          await FileSystem.deleteAsync(result.uri, { idempotent: true }).catch(() => undefined);
           return;
         }
 
         if (result.status < 200 || result.status >= 300) {
+          ownedUri = null;
           await FileSystem.deleteAsync(result.uri, { idempotent: true }).catch(() => undefined);
           throw new Error(`HTTP ${result.status}`);
         }
@@ -95,9 +98,10 @@ export default function ChatImagePreview({
 
     return () => {
       cancelled = true;
-      if (tempUri) {
-        const toDelete = tempUri;
-        tempUri = null;
+      controller.abort();
+      if (ownedUri) {
+        const toDelete = ownedUri;
+        ownedUri = null;
         void FileSystem.deleteAsync(toDelete, { idempotent: true }).catch(() => undefined);
       }
     };

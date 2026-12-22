@@ -8,6 +8,7 @@ import {
   apiRequest,
   apiUploadFile,
   configureMobileAuth,
+  RequestCancelledError,
 } from "../client.ts";
 import {
   getMockState,
@@ -24,7 +25,7 @@ void describe("API Client — Cancellation & File Handling (§11F, §11H)", () =
     resetApiTestEnvironment();
   });
 
-  void it("rejects immediately when AbortSignal aborts an in-flight fetch request (mocked controlled promise)", async () => {
+  void it("rejects immediately with RequestCancelledError when AbortSignal aborts an in-flight fetch request", async () => {
     const controller = new AbortController();
 
     globalThis.fetch = (_input, init) =>
@@ -51,7 +52,7 @@ void describe("API Client — Cancellation & File Handling (§11F, §11H)", () =
 
     await assert.rejects(
       () => pending,
-      (error: unknown) => error instanceof Error && error.name === "AbortError",
+      (error: unknown) => error instanceof RequestCancelledError,
     );
   });
 
@@ -100,10 +101,15 @@ void describe("API Client — Cancellation & File Handling (§11F, §11H)", () =
     assert.equal(downloadCalls[1]?.options?.headers?.Authorization, undefined);
   });
 
-  void it("cleans up temporary downloaded file and retries once on 401 in apiDownloadWithAuth", async () => {
+  void it("cleans up 401 response file on retry and uses operation-owned URI without moveAsync in apiDownloadWithAuth", async () => {
     let token = "dl-token-1";
     let attempts = 0;
+    const files = new Map<string, string>([
+      ["file:///mock-cache/payslip.pdf", "unrelated-existing-file"],
+    ]);
     const deletedUris: string[] = [];
+    const seenUris: string[] = [];
+    let moveCalls = 0;
 
     configureMobileAuth({
       getAccessToken: () => token,
@@ -114,10 +120,13 @@ void describe("API Client — Cancellation & File Handling (§11F, §11H)", () =
       onSessionExpired: async () => {},
     });
 
-    getMockState().fileSystem.downloadAsync = async (_uri, destinationUri) => {
+    getMockState().fileSystem.getInfoAsync = async (uri) => ({ exists: files.has(uri) });
+    getMockState().fileSystem.downloadAsync = async (_uri, operationUri) => {
       attempts += 1;
+      seenUris.push(operationUri);
+      files.set(operationUri, attempts === 1 ? "unauthorized-401-body" : "valid-pdf-bytes");
       return {
-        uri: destinationUri,
+        uri: operationUri,
         status: attempts === 1 ? 401 : 200,
         headers: {},
         mimeType: "application/pdf",
@@ -125,6 +134,10 @@ void describe("API Client — Cancellation & File Handling (§11F, §11H)", () =
     };
     getMockState().fileSystem.deleteAsync = async (uri) => {
       deletedUris.push(uri);
+      files.delete(uri);
+    };
+    getMockState().fileSystem.moveAsync = async () => {
+      moveCalls += 1;
     };
 
     const result = await apiDownloadWithAuth(
@@ -134,8 +147,15 @@ void describe("API Client — Cancellation & File Handling (§11F, §11H)", () =
     );
 
     assert.equal(result.status, 200);
+    assert.equal(moveCalls, 0);
+    assert.notEqual(result.uri, "file:///mock-cache/payslip.pdf");
+    assert.notEqual(seenUris[0], seenUris[1]);
+    assert.equal(result.uri, seenUris[1]);
+    assert.match(result.uri, /^file:\/\/\/mock-cache\/[0-9a-f-]+-\d+-payslip\.pdf$/);
     assert.equal(attempts, 2);
-    assert.deepEqual(deletedUris, ["file:///mock-cache/payslip.pdf"]);
+    assert.deepEqual(deletedUris, [seenUris[0]]);
+    assert.equal(files.get("file:///mock-cache/payslip.pdf"), "unrelated-existing-file");
+    assert.equal(files.get(result.uri), "valid-pdf-bytes");
   });
 
   void it("sanitizes filenames, cleans up on HTTP errors and invalid MIME in apiDownloadFile, and succeeds on valid PDF", async () => {
@@ -204,7 +224,7 @@ void describe("API Client — Cancellation & File Handling (§11F, §11H)", () =
 
     mode = "valid-pdf";
     const uri = await apiDownloadFile("payout/9/pdf", "payslip.pdf", "tok-pdf");
-    assert.match(uri, /^file:\/\/\/mock-cache\/\d+-payslip\.pdf$/);
+    assert.match(uri, /^file:\/\/\/mock-cache\/[0-9a-f-]+-\d+-payslip\.pdf$/);
 
     setMockCacheDirectory(null);
     await assert.rejects(

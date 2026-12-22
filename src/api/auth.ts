@@ -1,4 +1,4 @@
-import { apiRequest } from "./client";
+import { API_TIMEOUT_DEFAULTS, apiRequest } from "./client";
 export type EmployeeUser = {
   id: number;
   username: string;
@@ -34,7 +34,10 @@ export type EmployeeUser = {
 export function isCompanyAdmin(user: EmployeeUser | null | undefined): boolean {
   if (!user) return false;
   if (user.isCompanyOwner === true) return true;
-  const role = user.role?.trim().toUpperCase().replace(/[\s-]+/g, "_");
+  const role = user.role
+    ?.trim()
+    .toUpperCase()
+    .replace(/[\s-]+/g, "_");
   return role === "COMPANY_ADMIN" || role === "COMPANY_OWNER" || role === "MULTI_COMPANY_ADMIN";
 }
 
@@ -49,8 +52,12 @@ export function hasEmployeeMobileAccess(
   if (user.type?.toLowerCase() === "employee") return true;
 
   const employeeId = user.employee?.id;
-  return isMobileAdminAccount(user) &&
-    typeof employeeId === "number" && Number.isSafeInteger(employeeId) && employeeId > 0;
+  return (
+    isMobileAdminAccount(user) &&
+    typeof employeeId === "number" &&
+    Number.isSafeInteger(employeeId) &&
+    employeeId > 0
+  );
 }
 
 export type MobileTokenResponse = {
@@ -72,12 +79,10 @@ export type VerifyForgotPasswordResponse = {
   message?: string;
 };
 
-export async function login(
-  username: string,
-  password: string,
-): Promise<LoginResponse> {
+export async function login(username: string, password: string): Promise<LoginResponse> {
   return apiRequest<LoginResponse>("/api/mobile/v1/auth/login", {
     method: "POST",
+    timeoutMs: API_TIMEOUT_DEFAULTS.authMs,
     body: JSON.stringify({
       username,
       password,
@@ -91,6 +96,7 @@ export async function refreshMobileSession(
 ): Promise<MobileTokenResponse> {
   return apiRequest<MobileTokenResponse>("/api/mobile/v1/auth/refresh", {
     method: "POST",
+    timeoutMs: API_TIMEOUT_DEFAULTS.authMs,
     body: JSON.stringify({ refreshToken }),
     signal,
     skipAuth: true,
@@ -98,15 +104,13 @@ export async function refreshMobileSession(
 }
 
 export async function forgotPassword(emailOrMobile: string) {
-  return apiRequest<ForgotPasswordResponse>(
-    "/api/mobile/v1/auth/forgot-password",
-    {
-      method: "POST",
-      body: JSON.stringify({
-        emailOrMobile,
-      }),
-    },
-  );
+  return apiRequest<ForgotPasswordResponse>("/api/mobile/v1/auth/forgot-password", {
+    method: "POST",
+    timeoutMs: API_TIMEOUT_DEFAULTS.authMs,
+    body: JSON.stringify({
+      emailOrMobile,
+    }),
+  });
 }
 
 export async function verifyForgotPassword(data: {
@@ -115,13 +119,11 @@ export async function verifyForgotPassword(data: {
   newPassword: string;
   confirmPassword: string;
 }) {
-  return apiRequest<VerifyForgotPasswordResponse>(
-    "/api/mobile/v1/auth/forgot-password/verify",
-    {
-      method: "POST",
-      body: JSON.stringify(data),
-    },
-  );
+  return apiRequest<VerifyForgotPasswordResponse>("/api/mobile/v1/auth/forgot-password/verify", {
+    method: "POST",
+    timeoutMs: API_TIMEOUT_DEFAULTS.authMs,
+    body: JSON.stringify(data),
+  });
 }
 
 export async function changeEmployeePassword(
@@ -132,6 +134,7 @@ export async function changeEmployeePassword(
 ): Promise<void> {
   await apiRequest(`/manage-emp/${employeeId}/change-password`, {
     method: "POST",
+    timeoutMs: API_TIMEOUT_DEFAULTS.authMs,
     token,
     body: JSON.stringify({ oldPassword, newPassword }),
   });
@@ -142,6 +145,7 @@ export async function logout(refreshToken: string | null) {
 
   await apiRequest<{ ok: boolean }>("/api/mobile/v1/auth/logout", {
     method: "POST",
+    timeoutMs: API_TIMEOUT_DEFAULTS.authMs,
     body: JSON.stringify({ refreshToken }),
     skipAuth: true,
   });

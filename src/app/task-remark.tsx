@@ -752,39 +752,49 @@ export default function TaskRemarkScreen() {
       }
 
       const destination = `${cacheDirectory}${Date.now()}-${safeName}`;
-      const download = await apiDownloadWithAuth(
-        url,
-        destination,
-        accessToken ?? null,
-        "*/*",
-        { noStore: true },
-      );
+      let ownedUri: string | null = null;
+      let keepForExternalViewer = false;
 
-      if (download.status < 200 || download.status >= 300) {
-        await FileSystem.deleteAsync(download.uri, { idempotent: true }).catch(() => undefined);
-        throw new Error(`Download failed: HTTP ${download.status}`);
-      }
+      try {
+        const download = await apiDownloadWithAuth(
+          url,
+          destination,
+          accessToken ?? null,
+          "*/*",
+          { noStore: true },
+        );
+        ownedUri = download.uri;
 
-      const mimeType = getTaskAttachmentMimeType(safeName, download.mimeType);
+        if (download.status < 200 || download.status >= 300) {
+          throw new Error(`Download failed: HTTP ${download.status}`);
+        }
 
-      if (Platform.OS === "android") {
-        const contentUri = await FileSystem.getContentUriAsync(download.uri);
-        await IntentLauncher.startActivityAsync("android.intent.action.VIEW", {
-          data: contentUri,
-          type: mimeType,
-          flags: 1,
+        const mimeType = getTaskAttachmentMimeType(safeName, download.mimeType);
+
+        if (Platform.OS === "android") {
+          const contentUri = await FileSystem.getContentUriAsync(download.uri);
+          await IntentLauncher.startActivityAsync("android.intent.action.VIEW", {
+            data: contentUri,
+            type: mimeType,
+            flags: 1,
+          });
+          keepForExternalViewer = true;
+          return;
+        }
+
+        if (!(await Sharing.isAvailableAsync())) {
+          throw new Error("File sharing is not available on this device.");
+        }
+
+        await Sharing.shareAsync(download.uri, {
+          mimeType,
+          dialogTitle: `Open ${safeName}`,
         });
-        return;
+      } finally {
+        if (ownedUri && !keepForExternalViewer) {
+          await FileSystem.deleteAsync(ownedUri, { idempotent: true }).catch(() => undefined);
+        }
       }
-
-      if (!(await Sharing.isAvailableAsync())) {
-        throw new Error("File sharing is not available on this device.");
-      }
-
-      await Sharing.shareAsync(download.uri, {
-        mimeType,
-        dialogTitle: `Open ${safeName}`,
-      });
     } catch (error) {
       Alert.alert(
         "Unable to open attachment",

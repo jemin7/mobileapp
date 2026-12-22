@@ -224,16 +224,42 @@ void describe("API Client — Request Construction (§11B)", () => {
     );
   });
 
-  void it("forwards caller AbortSignal to fetch", async () => {
+  void it("composes caller AbortSignal into fetch and omits custom client options from fetch init", async () => {
     const controller = new AbortController();
-    const { calls } = installFetchSequence([() => jsonResponse({ ok: true })]);
+    const { calls } = installFetchSequence([
+      () => jsonResponse({ ok: true }),
+      () => jsonResponse({ ok: true }),
+    ]);
 
     await apiRequest("/leave/types", {
       skipAuth: true,
+      token: "unused",
+      timeoutMs: 5_000,
       signal: controller.signal,
     });
 
-    assert.equal(calls[0]?.init?.signal, controller.signal);
+    const firstInit = calls[0]?.init;
+    assert.ok(firstInit);
+    assert.ok(firstInit.signal instanceof AbortSignal);
+    assert.equal(firstInit.signal.aborted, false);
+    assert.equal(Reflect.has(firstInit, "timeoutMs"), false);
+    assert.equal(Reflect.has(firstInit, "token"), false);
+    assert.equal(Reflect.has(firstInit, "skipAuth"), false);
+
+    let capturedSignal: AbortSignal | undefined;
+    globalThis.fetch = (_input, init) => {
+      capturedSignal = init?.signal ?? undefined;
+      return new Promise<Response>(() => {});
+    };
+
+    const inFlight = apiRequest("/leave/types", {
+      skipAuth: true,
+      signal: controller.signal,
+    });
+    controller.abort();
+
+    await assert.rejects(() => inFlight);
+    assert.equal(capturedSignal?.aborted, true);
     assert.ok(ApiError);
   });
 });

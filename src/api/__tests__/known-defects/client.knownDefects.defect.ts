@@ -154,11 +154,15 @@ void describe("Known Defects — SEC-003: Cross-Session Replay & Session Isolati
     let activeSession = "session-A";
     let activeToken = "empA-token";
     let expiredForActiveSession = false;
+    const refreshStarted = createDeferred<void>();
     const refreshDeferred = createDeferred<string>();
 
     configureMobileAuth({
       getAccessToken: () => activeToken,
-      refresh: () => refreshDeferred.promise,
+      refresh: () => {
+        refreshStarted.resolve();
+        return refreshDeferred.promise;
+      },
       onSessionExpired: async () => {
         if (activeSession === "session-B") {
           expiredForActiveSession = true;
@@ -169,8 +173,7 @@ void describe("Known Defects — SEC-003: Cross-Session Replay & Session Isolati
     installFetchSequence([() => jsonResponse({ message: "Unauthorized" }, { status: 401 })]);
 
     const staleRequest = apiRequest("/tasks");
-    await Promise.resolve();
-    await Promise.resolve();
+    await refreshStarted.promise;
 
     // User switches to Employee B while Employee A's refresh is still pending
     activeSession = "session-B";
@@ -184,109 +187,6 @@ void describe("Known Defects — SEC-003: Cross-Session Replay & Session Isolati
       expiredForActiveSession,
       false,
       "Stale refresh failure from Employee A must not expire Employee B's active session",
-    );
-  });
-});
-
-void describe("Known Defects — API-001: Timeouts & Cancellation Propagation (Target: Step 4B)", () => {
-  beforeEach(() => {
-    resetApiTestEnvironment();
-  });
-
-  void it("[API-001] enforces a default request timeout so hung apiRequest calls do not stall indefinitely", async (t) => {
-    t.mock.timers.enable({ apis: ["setTimeout"] });
-    globalThis.fetch = () => new Promise<Response>(() => {});
-
-    let settled: unknown = "STILL_PENDING";
-    void apiRequest("/leave/balance", { skipAuth: true }).then(
-      (res) => {
-        settled = res;
-      },
-      (err) => {
-        settled = err;
-      },
-    );
-
-    t.mock.timers.tick(60_000);
-    await Promise.resolve();
-    await Promise.resolve();
-
-    assert.notEqual(
-      settled,
-      "STILL_PENDING",
-      "Expected apiRequest without caller AbortSignal to time out within 60s",
-    );
-  });
-
-  void it("[API-001] enforces default timeouts on stalled apiUploadFile and apiDownloadWithAuth calls", async (t) => {
-    t.mock.timers.enable({ apis: ["setTimeout"] });
-    getMockState().fileSystem.uploadAsync = () => new Promise(() => {});
-    getMockState().fileSystem.downloadAsync = () => new Promise(() => {});
-
-    let uploadSettled: unknown = "STILL_PENDING";
-    void apiUploadFile("/reimbursement/upload", "file:///tmp/a.jpg", { token: "tok" }).then(
-      (res) => {
-        uploadSettled = res;
-      },
-      (err) => {
-        uploadSettled = err;
-      },
-    );
-
-    let downloadSettled: unknown = "STILL_PENDING";
-    void apiDownloadWithAuth(
-      "https://backend.test.entimehr.invalid/uploads/a.pdf",
-      "file:///mock-cache/a.pdf",
-      "tok",
-    ).then(
-      (res) => {
-        downloadSettled = res;
-      },
-      (err) => {
-        downloadSettled = err;
-      },
-    );
-
-    t.mock.timers.tick(120_000);
-    await Promise.resolve();
-    await Promise.resolve();
-
-    assert.notEqual(uploadSettled, "STILL_PENDING", "Expected stalled upload to time out");
-    assert.notEqual(downloadSettled, "STILL_PENDING", "Expected stalled download to time out");
-  });
-
-  void it("[API-001] aborts immediately when caller AbortSignal fires while 401 token refresh is still pending", async () => {
-    const controller = new AbortController();
-    const stuckRefresh = createDeferred<string>();
-
-    configureMobileAuth({
-      getAccessToken: () => "tok-1",
-      refresh: () => stuckRefresh.promise,
-      onSessionExpired: async () => {},
-    });
-
-    installFetchSequence([() => jsonResponse({ message: "Unauthorized" }, { status: 401 })]);
-
-    let outcome: unknown = "STILL_WAITING_FOR_REFRESH";
-    void apiRequest("/tasks", { signal: controller.signal }).then(
-      (v) => {
-        outcome = v;
-      },
-      (e) => {
-        outcome = e;
-      },
-    );
-
-    await Promise.resolve();
-    await Promise.resolve();
-    controller.abort();
-    await Promise.resolve();
-    await Promise.resolve();
-
-    assert.notEqual(
-      outcome,
-      "STILL_WAITING_FOR_REFRESH",
-      "Expected caller abort during pending refresh to reject immediately without waiting for refresh",
     );
   });
 });

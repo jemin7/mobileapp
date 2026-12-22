@@ -69,6 +69,7 @@ export default function PayoutScreen() {
     setActivePdfAction({ id, action });
 
     let fileUri: string | null = null;
+    let shouldDeleteCachedFile = action === "download";
 
     try {
       const fileName = `EN-Time-HR-Payslip-${id}.pdf`;
@@ -88,6 +89,7 @@ export default function PayoutScreen() {
         Alert.alert("Payslip downloaded", "Your PDF has been saved.");
       }
     } catch (error) {
+      shouldDeleteCachedFile = true;
       Alert.alert(
         action === "view" ? "Unable to open payslip" : "Download failed",
         error instanceof ApiError && error.status === 404
@@ -95,7 +97,7 @@ export default function PayoutScreen() {
           : error instanceof Error ? error.message : "Please try again.",
       );
     } finally {
-      if (fileUri && action === "download") {
+      if (fileUri && shouldDeleteCachedFile) {
         await FileSystem.deleteAsync(fileUri, {
           idempotent: true,
         }).catch(() => undefined);

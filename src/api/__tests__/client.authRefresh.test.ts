@@ -49,12 +49,14 @@ void describe("API Client — Token Refresh & Single-Flight Auth (§11D)", () =>
   void it("shares one single-flight refresh operation across concurrent 401 responses", async () => {
     let activeToken = "token-v1";
     let refreshCalls = 0;
+    const refreshStarted = createDeferred<void>();
     const refreshDeferred = createDeferred<string>();
 
     configureMobileAuth({
       getAccessToken: () => activeToken,
       refresh: () => {
         refreshCalls += 1;
+        refreshStarted.resolve();
         return refreshDeferred.promise;
       },
       onSessionExpired: async () => {},
@@ -70,7 +72,8 @@ void describe("API Client — Token Refresh & Single-Flight Auth (§11D)", () =>
     const reqA = apiRequest<{ feed: string }>("/leave/balance");
     const reqB = apiRequest<{ feed: string }>("/holidays");
 
-    // Yield microtasks so both requests hit 401 and coalesce onto the shared refresh promise
+    // Wait until shared refresh starts, then yield microtasks so the second 401 also coalesces
+    await refreshStarted.promise;
     await Promise.resolve();
     await Promise.resolve();
     assert.equal(refreshCalls, 1);

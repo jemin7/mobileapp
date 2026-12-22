@@ -106,8 +106,9 @@ export default function ReimbursementReceiptPreview({
       if (!cache) throw new Error("Temporary file storage is unavailable.");
 
       const extension = new URL(url).pathname.match(/\.[a-z0-9]+$/i)?.[0]?.toLowerCase() ?? "";
-      temporaryUri = `${cache}receipt-preview-${randomUUID()}${extension}`;
-      const result = await apiDownloadWithAuth(url, temporaryUri, accessToken);
+      const candidateUri = `${cache}receipt-preview-${randomUUID()}${extension}`;
+      const result = await apiDownloadWithAuth(url, candidateUri, accessToken);
+      temporaryUri = result.uri;
       if (result.status < 200 || result.status >= 300) {
         throw new Error(`Receipt download failed (HTTP ${result.status}).`);
       }
