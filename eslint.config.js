@@ -81,6 +81,31 @@ module.exports = defineConfig([
     },
   },
 
+  // Test files and test setup helpers (type-checked via tsconfig.test.json without altering app tsconfig)
+  {
+    files: ["**/__tests__/**/*.ts", "**/__tests__/**/*.tsx", "**/*.test.ts", "**/*.test.tsx"],
+    languageOptions: {
+      parserOptions: {
+        projectService: false,
+        project: ["./tsconfig.test.json"],
+        tsconfigRootDir: __dirname,
+      },
+      globals: {
+        process: "readonly",
+      },
+    },
+  },
+
+  {
+    files: ["**/__tests__/**/*.mjs"],
+    languageOptions: {
+      sourceType: "module",
+      globals: {
+        process: "readonly",
+      },
+    },
+  },
+
   // Disable ESLint rules that conflict with Prettier formatting (must be last)
   eslintConfigPrettier,
 ]);
