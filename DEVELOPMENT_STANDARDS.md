@@ -4,12 +4,13 @@ This document defines the baseline engineering, code quality, formatting, securi
 
 ## 1. Development Environment Requirements
 
-- **Node.js:** `v26.13.1` (LTS/current compatible with Expo SDK 58; see `node -v`)
-- **npm:** `11.20.0` (always use `npm.cmd` and `npx.cmd` in Windows PowerShell without weakening execution policies)
+- **Node.js:** `26.13.1` Active LTS (pinned in [`.nvmrc`](.nvmrc) and [`eas.json`](eas.json); [`package.json`](package.json) `engines.node`: `^22.13.0 || ^24.3.0 || ^26.0.0`)
+- **npm:** `11.20.0` (`packageManager: "npm@11.20.0"`, `engines.npm: ">=10.9.0"`; always use `npm.cmd` and `npx.cmd` in Windows PowerShell without weakening execution policies). Note that `packageManager` and `engines` are advisory metadata by default and do not automatically enforce exact installed tool versions.
 - **Framework Stack:** Expo SDK `~58.1.4`, React Native `0.88.2` (New Architecture + Hermes), React `19.3.0`, React Compiler (`experiments.reactCompiler: true`), Expo Router `~58.1.1`
 - **Language:** TypeScript `~6.0.3` (`strict: true`)
 - **State & Persistence:** TanStack Query v5, `expo-sqlite` (`useSQLCipher: true`), `expo-secure-store`
-- **EAS CLI:** `>= 24.12.1` (configured in `eas.json`)
+- **EAS CLI:** `>= 28.2.0` (configured in [`eas.json`](eas.json))
+- **Environment Template & Release Docs:** [`.env.example`](.env.example), [`BUILD_AND_RELEASE_GUIDE.md`](BUILD_AND_RELEASE_GUIDE.md)
 
 ## 2. Git Branch & Commit Conventions
 
@@ -21,6 +22,7 @@ This document defines the baseline engineering, code quality, formatting, securi
 ## 3. Dependency Installation Standards
 
 - Install or update Expo-related packages using `npx expo install <package>` (on Windows: `npx.cmd expo install <package>`) so versions align with Expo SDK 58's bundled native modules.
+- Use `npm ci` (`npm.cmd ci`) for clean installs on developer machines and CI so `package-lock.json` is respected verbatim and `patch-package` runs deterministically.
 - Commit both `package.json` and `package-lock.json` together whenever dependencies change.
 - Validate SDK compatibility after every change with `npm run deps:check` (`expo install --check`) and `npx expo-doctor@latest`.
 - Never downgrade TypeScript (`~6.0.3`) or Expo SDK (`~58.1.4`) to work around third-party tooling incompatibilities.
@@ -145,4 +147,4 @@ On macOS/Linux, omit `.cmd` (e.g., `npm run check`, `npx expo-doctor@latest`).
   - `enableMinifyInReleaseBuilds: true` (Android)
   - Minimal required Android `permissions` and explicit `blockedPermissions`
   - `useSQLCipher: true` for `expo-sqlite`
-- Before any release build, verify clean Hermes production exports for Android and iOS (`npx expo export --platform android --platform ios`) and static web export (`npx expo export --platform web`).
+- Before any release build, follow [`BUILD_AND_RELEASE_GUIDE.md`](BUILD_AND_RELEASE_GUIDE.md) and verify clean Hermes production exports for Android and iOS (`npx expo export --platform android --platform ios`) and static web export (`npx expo export --platform web`).

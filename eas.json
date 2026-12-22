@@ -1,33 +1,45 @@
-
 {
   "cli": {
-    "version": ">= 24.12.1",
+    "version": ">= 28.2.0",
     "appVersionSource": "local"
   },
   "build": {
     "development": {
+      "node": "26.13.1",
       "developmentClient": true,
       "distribution": "internal",
-      "environment": "preview"
+      "environment": "preview",
+      "android": {
+        "image": "sdk-58"
+      },
+      "ios": {
+        "image": "sdk-58"
+      }
     },
     "preview": {
+      "node": "26.13.1",
       "distribution": "internal",
       "environment": "preview",
       "autoIncrement": true,
       "android": {
+        "image": "sdk-58",
         "buildType": "apk"
+      },
+      "ios": {
+        "image": "sdk-58"
       }
     },
     "production": {
+      "node": "26.13.1",
       "distribution": "store",
       "environment": "production",
-      "autoIncrement": true,
+      "autoIncrement": false,
       "android": {
-        "buildType": "app-bundle",
-        "autoIncrement": false
+        "image": "sdk-58",
+        "buildType": "app-bundle"
       },
       "ios": {
-        "image": "auto"
+        "image": "sdk-58"
       }
     }
   }

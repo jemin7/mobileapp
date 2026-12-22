@@ -2,6 +2,11 @@
   "name": "hrms",
   "main": "expo-router/entry",
   "version": "1.0.1",
+  "packageManager": "npm@11.20.0",
+  "engines": {
+    "node": "^22.13.0 || ^24.3.0 || ^26.0.0",
+    "npm": ">=10.9.0"
+  },
   "dependencies": {
     "@expo-google-fonts/inter": "^0.4.2",
     "@expo/vector-icons": "^15.0.2",
